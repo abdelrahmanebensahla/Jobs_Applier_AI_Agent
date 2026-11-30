@@ -8,9 +8,15 @@ Loading a resume rewrites this file, and the rewrite drops the comments you put 
 
 With the environment variable `AIHAWK_DRY_RUN` set to anything, an application stops once the form is filled and the send control is found: the job is recorded as blocked, with a screenshot, and nothing reaches the employer. Every step the model took on the page is written to `data/trace.log`, with the account password hidden; `AIHAWK_TRACE` set alone writes that file for real applications too. For trying a site or a plugin with a test CV.
 
+## The models and their keys
+
+Each model is named `provider/model`, as [LiteLLM](https://docs.litellm.ai/docs/providers) names it: `anthropic/claude-sonnet-5-5`, `openai/gpt-5-mini`, `gemini/gemini-3.5-flash`, `mistral/mistral-large-latest`, `ollama/qwen3:14b`. AIHawk calls that provider directly from this computer. Routers and resellers (OpenRouter, OrcaRouter) are refused.
+
+A provider's key is read from its own variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, ...). Without one, AIHawk asks for it at the start, checks it with one tiny request, and keeps it in `keys.yaml` in the AIHawk folder, one line per provider, readable by you alone. The three models can come from different providers: each one's key is asked for. Ollama, LM Studio and vLLM need no key; Bedrock and Vertex AI use your cloud's own sign-in.
+
 ## What it costs
 
-AIHawk counts the tokens of every model call and prices them with the gateway's own list, read once per start. The details of each application, on `s`, say what it cost. Jev's calls, which score the jobs, are not counted: they go through another endpoint and cost under a cent per hundred postings.
+AIHawk counts the tokens of every model call and prices them with LiteLLM's price list. The details of each application, on `s`, say what it cost. A model LiteLLM does not price, such as a local one, is counted as a call of unknown cost.
 
 ## The accounts it made
 
@@ -22,12 +28,13 @@ What the forms are told about you beyond the CV (email, phone, location, links, 
 
 | Key | Default | What it does |
 |---|---|---|
-| `goals` | empty | What you are looking for, in your own words. Jev reads it. |
+| `goals` | empty | What you are looking for, in your own words. The decision model reads it. |
 | `database` | `https://huggingface.co/datasets/feder-cr/jobs/resolve/main/library/manifest.json` | Where the job database is: the URL of its `manifest.json`, or the path of a local one. AIHawk downloads into `data/library` the chunks the search's days need, the newest jobs first; after that, only what changed. |
 | `max_age_days` | `15` | How many days back a search looks; "Posted within (days)" in Settings. AIHawk downloads only the part of the database these days need, all of it before the first search. The database holds the last 30 days, so a larger number finds nothing more. A posting its source does not date is dated by the day the database first saw it. |
-| `model` | `deepseek/deepseek-v4.1-flash` | Fills the application forms. |
-| `quick_model` | `google/gemini-3.5-flash` | Writes the search plan from your CV, and the other short calls of a search. |
-| `decision_model` | `typesafe/jev-1.14` | Jev, which answers for each posting whether it is in line with you; how sure it is makes the score, from 1 to 5. |
+| `model` | `anthropic/claude-sonnet-5-5` | Fills the application forms. It needs tool calls and image input: a small local model may not manage. |
+| `quick_model` | `anthropic/claude-haiku-5-5` | Writes the search plan from your CV, and the other short calls of a search. |
+| `decision_model` | `anthropic/claude-haiku-5-5` | Answers for each posting how sure it is that the job is in line with you, from 0 to 100; that makes the score, from 1 to 5. Ten postings go in one request. |
+| `api_base` | empty | The address of a provider that is not at its default one, by provider: `{ollama: http://192.168.1.20:11434}`. A router's address is refused. |
 | `filters.include` | empty | Title words to search for. With no `plan`, each word is one title. AIHawk asks for a resume until there is a CV and at least one of these. Reading a resume writes this and `plan`, and the Settings screen does not offer them: a different search comes from a different resume. |
 | `filters.exclude` | empty | Whole words: a posting whose title has one of them is left out. |
 | `filters.locations` | empty | Places a posting's location must name, as whole words. |

@@ -20,12 +20,13 @@ requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE"]
 dynamic = ["version"]
-# invisible-playwright-mcp is never pinned: an install takes its newest release.
+# The browser server and the model layer run with the CV, the keys and the browser profile: each is pinned, and moved on purpose.
 dependencies = [
     "click>=8.1",
     "cryptography>=42",
     "duckdb>=1.1",
-    "invisible-playwright-mcp",
+    "invisible-playwright-mcp==0.74.0",
+    "litellm==1.111.1",
     "mcp>=1.19",
     "openai>=1.40",
     "pypdf>=4",

@@ -9,9 +9,6 @@
 </picture>
 <h3 align="center">An AI job application bot: automated job search, then it auto-applies to the jobs that match your resume, while you sleep.</h3>
 
-<a href="https://decodo.com/deals/residential-offer?utm_medium=affiliate&utm_source=Federico+Elia&promoter_id=15854270&fpr=7859773"><img alt="Decodo residential proxies, free trial (sponsored)" src="https://raw.githubusercontent.com/feder-cr/Jobs_Applier_AI_Agent/main/assets/decodo-residential-proxies-trial.png" width="560"></a><br>
-<sub>Sponsored</sub>
-
 <sub>FEATURED IN</sub><br>
 <a href="https://www.businessinsider.com/aihawk-applies-jobs-for-you-linkedin-risks-inaccuracies-mistakes-2024-11"><b>Business Insider</b></a> ·
 <a href="https://techcrunch.com/2024/10/10/a-reporter-used-ai-to-apply-to-2843-jobs/"><b>TechCrunch</b></a> ·
@@ -41,7 +38,17 @@ Give it your resume. The job search finds the postings that fit, you pick, and i
 
 ## Install
 
-**What you need:** an OrcaRouter key ([free sign-up](https://www.orcarouter.ai/ref/ref_accd17afb78fc95ac4d7); add about $5 there, and each application costs a few cents). It pays the AI that reads your resume and fills the forms.
+**What you need:** an API key from any AI provider, or a model running on your own computer. AIHawk calls the provider straight from your machine through [LiteLLM](https://github.com/BerriAI/litellm): no router or reseller in between. Anthropic, OpenAI, Gemini, Mistral, DeepSeek, Groq, Bedrock, Azure and Ollama all work. Each application costs a few cents on a hosted model.
+
+Pick the models in `~/.aihawk/aihawk.yaml`, one per role ([details](docs/configuration.md)):
+
+```yaml
+model: anthropic/claude-sonnet-5-5        # fills the forms: needs tool calls and image input
+quick_model: anthropic/claude-haiku-5-5   # reads the resume, plans the search
+decision_model: anthropic/claude-haiku-5-5  # scores each posting against your CV
+```
+
+Set the provider's own variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...), or paste the key when AIHawk asks. For a local model, name it `ollama/<model>` and no key is needed.
 
 Windows, in PowerShell:
 

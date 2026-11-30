@@ -36,12 +36,12 @@ class _Message(SimpleNamespace):
 
 
 class ScriptedModel:
-    """chat.completions.create answers the next scripted step: a list of tool calls, or a text."""
+    """A gateway whose `complete` answers the next scripted step: a list of tool calls, or a text."""
 
     def __init__(self, *steps: Any) -> None:
         self.steps = list(steps)
         self.requests: list[dict[str, Any]] = []
-        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+        self.complete = self._create
 
     async def _create(self, **request: Any) -> SimpleNamespace:
         self.requests.append(request)

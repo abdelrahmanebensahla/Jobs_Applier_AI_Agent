@@ -11,16 +11,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
 
-from openai import AsyncOpenAI
-
 from aihawk import errors
 from aihawk.apply import MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, apply_to_job, signed_in, site_of
 from aihawk.apply import sign_in as sign_in_browser
-from aihawk.config import DEFAULT_BASE_URL, KEY_ENV, Config, ConfigError, load_config
+from aihawk.config import Config, ConfigError, key_variable, load_config, provider_name
 from aihawk.database import load_manifest, search
 from aihawk.library import Library
 from aihawk.liveness import posting_is_closed
-from aihawk.llm import ACCOUNT_CAUSES, SPEND, Mark, cause, make_client, no_credit, not_answering, refused
+from aihawk.llm import ACCOUNT_CAUSES, SPEND, Gateway, Mark, cause, make_client, no_credit, not_answering, refused
 from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
@@ -28,11 +26,10 @@ from aihawk.scoring import NOT_JUDGED, NotAnswering, fits, question, score
 from aihawk.store import SUBMITTED, Store, Stored, write_applied
 from aihawk.telemetry import Telemetry, vendor_of
 
-# Jev reads the next WIDE postings the search ranked best and scores each of them: about what one of its requests holds,
-# 215 to 230 postings with their descriptions on 2026-11-08. What a round waits on is not Jev, three seconds for 512, but
-# their descriptions, each in its own block of a file on Hugging Face: 17 seconds for 100, 20 to 25 for 200, 40 to 90 for
-# 512. A round of 200 shows the first page in half a minute, and the next rounds are read while the person reads.
-WIDE = 200
+# The decision model reads the next WIDE postings the search ranked best and scores each of them, ten to a request and six
+# requests at once (scoring.py). A round of 100 is ten requests and the descriptions, read from Hugging Face; the next rounds
+# are read while the person reads the first page.
+WIDE = 100
 
 Log = Callable[[str], None]
 
@@ -41,8 +38,6 @@ Log = Callable[[str], None]
 # finds the page closed gives, so a closed posting has one name however it was found out.
 CLOSED_WORDS = "This posting is closed: it was not opened."
 
-# OrcaRouter's balance page, under the API's address: {"success": true, "data": {"wallet_usd": …, "spendable_usd": …}}.
-BALANCE_PATH = "/tools/balance"
 
 class Session:
     def __init__(self, workspace: Path) -> None:
@@ -53,11 +48,11 @@ class Session:
         self.telemetry = Telemetry(self.config.data_dir)
         import_answers_file(self.config, self.store)
         ensure_account_password(self.store)
-        self._client: AsyncOpenAI | None = None
+        self._client: Gateway | None = None
         # The job database on this computer, which a search reads and the chunks still coming add to.
         self.library = Library(self.config.data_dir / "library")
         self.library.days = self.config.max_age_days
-        errors.use(self.config.data_dir, self.config.api_key() or "")
+        errors.use(self.config.data_dir, *self.config.all_keys())
         # How many jobs the whole database holds, once its manifest has been read.
         self.database_jobs = 0
         # The browser's engine coming down in the background, while the person looks at the jobs.
@@ -116,57 +111,43 @@ class Session:
             note("")
 
     @property
-    def client(self) -> AsyncOpenAI:
+    def client(self) -> Gateway:
         if self._client is None:
             self._client = make_client(self.config)
         return self._client
 
-    def needs_key(self) -> bool:
-        return not self.config.api_key()
+    def needs_key(self) -> str:
+        """The provider whose key is still needed, or empty when every model in use has one (or needs none)."""
+        return self.config.missing_key()
 
-    def save_key(self, key: str) -> None:
-        self.config.save_key(key)
-        errors.use(self.config.data_dir, key)
+    def save_key(self, key: str, provider: str | None = None) -> None:
+        self.config.save_key(key, provider)
+        errors.use(self.config.data_dir, *self.config.all_keys())
         self._client = None
 
-    def refuse_key(self) -> str:
-        """The AI service refused the key. One typed in is forgotten, so the next question asks for another; one from the environment is named."""
+    def refuse_key(self, provider: str | None = None) -> str:
+        """The provider refused the key. One typed in is forgotten, so the next question asks for another; one from the environment is named."""
+        provider = provider or self.config.provider
         self._client = None
-        if self.config.key_from_environment():
-            return f"The AI service refused the key in the {KEY_ENV} variable. Set a valid one there, then start AIHawk again."
-        self.config.key_file.unlink(missing_ok=True)
-        return "The AI service refused the key, so AIHawk forgot it. Paste a new one."
+        if self.config.key_from_environment(provider):
+            return f"{provider_name(provider)} refused the key in the {key_variable(provider)} variable. Set a valid one there, then start AIHawk again."
+        self.config.forget_key(provider)
+        return f"{provider_name(provider)} refused the key, so AIHawk forgot it. Paste a new one."
 
-    def key_client(self, key: str) -> AsyncOpenAI:
-        """A client for a key not yet kept, to try it: no retries, and no waiting long on a service that does not answer."""
-        return AsyncOpenAI(base_url=DEFAULT_BASE_URL, api_key=key, max_retries=0, timeout=15.0)
+    def model_for(self, provider: str) -> str:
+        """A model in use that this provider serves, to try a key on."""
+        return next((model for model in self.config.models if model.split("/", 1)[0] == provider), self.config.model)
 
-    async def key_accepted(self, key: str) -> bool:
-        """Whether the service takes this key: its list of models answers a key it does not know with 401 and nothing else is
-        asked. A service that cannot be reached does not say no, so the key is kept: the check never blocks."""
+    async def key_accepted(self, key: str, provider: str | None = None) -> bool:
+        """Whether the provider takes this key: one tiny request with it, no retries. Only a refusal of the key says no; a provider
+        that cannot be reached, or refuses for something else, leaves the key to be tried for real: the check never blocks."""
+        provider = provider or self.config.provider
+        gateway = Gateway(self.config, retries=0, timeout=15.0, key=key)
         try:
-            await self.key_client(key).get("/models", cast_to=dict)
-        except Exception as error:  # noqa: BLE001  Only a refusal is an answer; anything else leaves the key to be tried for real.
+            await gateway.complete(model=self.model_for(provider), messages=[{"role": "user", "content": "Say ok."}], max_tokens=5)
+        except Exception as error:  # noqa: BLE001  Only a refusal is an answer.
             return not refused(error)
         return True
-
-    async def credit_left(self, key: str) -> float | None:
-        """The dollars this key can still spend at OrcaRouter, as its balance page says (`spendable_usd`: the account's credit,
-        or the key's own limit when that is lower); None when that cannot be told: no connection, an answer of another shape, a
-        refusal. Only a number says anything, and the check never blocks. Not the OpenAI-shaped billing page: for a key with no
-        limit of its own, which is how OrcaRouter makes them, it says 100000000 dollars whatever the account holds."""
-        try:
-            answer = await self.key_client(key).get(BALANCE_PATH, cast_to=dict)
-        except Exception:  # noqa: BLE001  Not knowing is not a reason to stop anyone; the first call tells.
-            return None
-        data = answer.get("data") if isinstance(answer, dict) else None
-        left = data.get("spendable_usd") if isinstance(data, dict) else None
-        return float(left) if isinstance(left, int | float) and not isinstance(left, bool) else None
-
-    async def has_no_credit(self, key: str) -> bool:
-        """Whether the service says this key's account has none left."""
-        left = await self.credit_left(key)
-        return left is not None and left <= 0
 
     def needs_resume(self) -> bool:
         return not self.config.cv.is_file() or not self.config.filters.include
@@ -225,8 +206,8 @@ class Session:
         return new
 
     async def read(self, log: Log) -> int:
-        """Jev reads the next WIDE postings the search ranked best and scores each one by how sure it is that the job is in
-        line with the candidate. A posting Jev gave no answer for is set aside, not asked again and again. A request that got
+        """The decision model reads the next WIDE postings the search ranked best and scores each one by how sure it is that the
+        job is in line with the candidate. A posting it gave no answer for is set aside, not asked again and again. A request that got
         no answer at all leaves its postings as they were and raises NotAnswering once the others are kept. Returns how many
         were scored."""
         batch = self.store.with_status("new")[:WIDE]
@@ -313,8 +294,6 @@ class Session:
             self._keep(item, host, outcome)
             self.store.set_cost(item.job.id, 0.0)
             return self._ended(item, host, outcome, {}, started, plugin, log)
-        # The gateway's price list, read once, so each call's cost can be counted.
-        await SPEND.load_prices(self.client)
         mark = SPEND.mark()
         told = NOTE.set(note)
         # Counted before the wait for the engine, so that the engine is either already coming (waited for) or not started.
@@ -351,8 +330,7 @@ class Session:
     ) -> Outcome:
         """What every application ends with, whether a browser was opened or not: how it went for AIHawk's makers, and the file for
         the person."""
-        # How it went, for AIHawk's makers, with nothing about the person or the job: see telemetry.py. The tokens each
-        # model took in and gave out on this application, as the gateway counted them: no price, no currency.
+        # How it went, kept on this computer only: see telemetry.py.
         self.telemetry.application(
             outcome.status, outcome.reason, outcome.steps, round(time.monotonic() - started, 1), plugin.name if plugin else None, host,
             self.config.model, self.config.decision_model, used, outcome.stuck,
@@ -367,7 +345,6 @@ class Session:
     async def _record(self, item: Stored, host: str, outcome: Outcome, mark: Mark) -> dict[str, tuple[int, int]]:
         """What came of the application, kept with the job: its account, status, proof and cost. The tokens each model used."""
         self._keep(item, host, outcome)
-        await SPEND.settle(self.client)
         cost, used = SPEND.since(mark)
         self.store.set_cost(item.job.id, cost)
         return used

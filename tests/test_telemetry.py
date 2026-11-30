@@ -45,7 +45,7 @@ def test_every_event_has_the_one_id_the_version_and_no_person_profile(tmp_path: 
     assert [event["event"] for event in tracked] == ["app_started", "search"]
     assert {event["distinct_id"] for event in tracked} == {install_id(tmp_path)}
     for event in tracked:
-        assert event["api_key"] == telemetry.PROJECT_KEY
+        assert "api_key" not in event
         assert event["properties"]["$process_person_profile"] is False
         # PostHog must not look up where the sender's address is: that would give the city.
         assert event["properties"]["$geoip_disable"] is True
@@ -212,7 +212,6 @@ def test_each_application_reports_only_the_tokens_it_used_and_the_models_that_to
     session = Session(tmp_path)
     session._client = SimpleNamespace()  # type: ignore[assignment]
     spend = Spend()
-    spend.loaded = True
     monkeypatch.setattr(session_module, "SPEND", spend)
     # What each form's models took in and gave out, call by call.
     calls = iter([[("forms", 100, 10), ("check", 5, 1), ("forms", 50, 5)], [("forms", 7, 3)]])

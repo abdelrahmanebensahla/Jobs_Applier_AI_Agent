@@ -192,7 +192,7 @@ def test_a_form_whose_send_control_is_in_a_shadow_root_reaches_ready_and_is_sent
 
 
 def test_the_browser_starts_with_the_model_key_kept_out_of_its_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ORCAROUTER_API_KEY", "sk-test-not-real")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
 
     async def check() -> None:
         async with _server(tmp_path, tmp_path / "browser") as (session, _):

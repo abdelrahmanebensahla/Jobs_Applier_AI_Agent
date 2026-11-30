@@ -1,39 +1,12 @@
-"""What AIHawk tells its makers about how it is used, for all its users together: to PostHog, anonymously.
+"""How AIHawk is used, counted on this computer only: nothing is sent anywhere.
 
-Each event carries an id made at random the first time AIHawk runs on a computer, so a person's events count once, and
-nothing about the person: no name, email, CV, answer, job, company, link, city or address. What goes, and EVENTS below is the
-same list:
-
-- `app_started`: AIHawk's version, the operating system, and the country the computer is set to (two letters, read from its own
-  settings with no network; empty when they say none). Every event asks PostHog not to look up where its IP address is, which it
-  would do on arrival, down to the city: the country is the only place that is known.
-- `start_step`: each step of a start, not only the first one (the key, asked, whether the sign-up page was opened, saved or left for later, whether its account has no credit or the free plan is too little, and what the person
-  did about it, the resume, the jobs' download, the first job on the screen, and the mail, asked about when a form needs a site's code; and, when
-  the browser cannot open on this computer, the name of each cause from readiness.py: `no_browser_here`, `no_display`,
-  `missing_libraries`, `profile_locked`, said at the start and again when the person presses a to send),
-  and the seconds since AIHawk opened;
-  an `error` is the error's name with the status and the service's code when it has them, so that a 402 and a 403 are told
-  apart. `app_closed`: the last step reached, whether a search ran, how long AIHawk was open.
-- `search`: how many jobs the search found, and how many of them were new to this computer.
-- `jobs_scored`: how many postings Jev read in a round, how many it answered for, how long the round took.
-- `application`: how it ended (submitted, unconfirmed, refused, blocked, failed), why in one word (a name from apply.py's
-  WHY_NOT_SENT, or the name of the error's class: a cause from readiness.py when the browser cannot open here (also `sandbox_blocked`, and `missing_libraries` for the packages, when the browser's server names it after a failed launch), `browser_did_not_open` and
-  `browser_not_ready` when it could not be opened for a cause not known, never the browser server's own words), the kind of site (the
-  plugin's name, or the vendor's name when the form's host is a known application site, else "other": never the host),
-  the models, the gateway, the steps, the seconds, and the tokens each model took in and gave out. No price and no
-  currency: the owner turns tokens into money himself. When the run ended stuck, where it went round in circles: `stuck_by`
-  (the exact repeat of the same calls, the model's verdict, or idle: answers with no tool call), `stuck_turn`, and `stuck_calls`, how many times each tool's
-  name was called in its last twenty calls. Tool names only, the browser's own: never an argument, selector, value, answer,
-  address or anything a page said.
-
-The owner's decisions: it cannot be turned off (2026-11-11), and this list is kept here, not in the README (2026-11-12).
-A dry run is not counted. The project
-key is PostHog's write-only key, made to be public: it can send events and read nothing.
+The upstream project sent these events to its makers' PostHog, and could not be turned off. Here `send` keeps nothing and sends
+nothing; the events stay as hooks, so a local log or a dashboard of one's own can be added without touching the rest of the code.
+EVENTS lists every event and what it carries; no event holds a name, email, CV, answer, company or link.
 """
 
 from __future__ import annotations
 
-import json
 import locale
 import os
 import platform
@@ -41,19 +14,14 @@ import re
 import sys
 import threading
 import time
-import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from aihawk import __version__
-from aihawk.config import DEFAULT_BASE_URL, dry_run
+from aihawk.config import dry_run, provider_of
 
-PROJECT_KEY = "phc_pfK4un6Vf6wppby8tpzexsWcVmwXBUHFZpbUSciZqkag"
-CAPTURE = "https://us.i.posthog.com/i/v0/e/"
 INSTALL_ID = "install_id"
-GATEWAY = urlsplit(DEFAULT_BASE_URL).hostname
 
 # Every event and the properties it carries, besides the version and the operating system that all of them carry. The
 # dashboard and the counters read only these, and a test holds every call in the code to them.
@@ -167,7 +135,6 @@ class Telemetry:
         if self._id is None:
             self._id = install_id(self.data_dir)
         body = {
-            "api_key": PROJECT_KEY,
             "event": event,
             "distinct_id": self._id,
             "properties": {
@@ -209,7 +176,7 @@ class Telemetry:
         where = stuck or {}
         self.track(
             "application", outcome=outcome, reason=reason, site=plugin or vendor_of(host), plugin=plugin is not None,
-            forms_model=forms_model, scoring_model=scoring_model, gateway=GATEWAY, steps=steps, seconds=seconds,
+            forms_model=forms_model, scoring_model=scoring_model, gateway=provider_of(forms_model), steps=steps, seconds=seconds,
             models=sorted(tokens), input_tokens=sum(taken for taken, _ in tokens.values()),
             output_tokens=sum(given for _, given in tokens.values()),
             tokens_by_model={model: {"input": taken, "output": given} for model, (taken, given) in tokens.items()},
@@ -224,12 +191,4 @@ class Telemetry:
 
 
 def send(body: dict[str, Any]) -> None:
-    """The request, its answer read and dropped. An event that cannot be sent is lost, and nothing else happens."""
-    request = urllib.request.Request(
-        CAPTURE, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json", "User-Agent": "AIHawk"}
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            response.read()
-    except Exception:  # noqa: BLE001, S110  Telemetry must never stop or slow AIHawk.
-        pass
+    """Where an event would go. Nothing leaves this computer."""

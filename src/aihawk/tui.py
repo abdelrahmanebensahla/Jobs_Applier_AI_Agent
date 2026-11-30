@@ -20,7 +20,7 @@ from textual.widgets import DataTable, Footer, Input, Static
 
 from aihawk import errors
 from aihawk.apply import MAILBOXES, Outcome, mail_provider, why_not_sent
-from aihawk.config import KEY_ENV, KEY_URL, ConfigError
+from aihawk.config import ConfigError, key_page, key_variable, provider_name
 from aihawk.database import DatabaseError
 from aihawk.library import LibraryError, Stopped
 from aihawk.llm import account_problem, error_name, explain, not_answering, refused
@@ -53,37 +53,28 @@ RESUME_PLACEHOLDER = "Drag your resume file into this window, or type where it i
 MAIL_QUESTION = "Some job sites email a code to confirm it is you. Which email do you apply with?"
 MAIL_CODE_QUESTION = "A site sent a code to your email. Which email is it, so AIHawk can read it?"
 MAIL_HINT = "AIHawk opens that inbox in its browser only to read those codes · Enter · Esc later"
-# The first thing a person with no key meets: a choice, not an input. 47 of the 176 computers asked for the key pressed Esc at the
-# bare input, which said nothing of what the key is for or what it costs.
-KEY_CHOICE_QUESTION = "AIHawk needs an OrcaRouter key"
+# The first thing a person with no key meets: a choice, not an input, that says what the key is for and that the models can be
+# changed. {provider} is the provider of a model in use that has no key yet, {model} that model.
+KEY_CHOICE_QUESTION = "AIHawk needs your {provider} API key"
 KEY_CHOICE_BODY = (
-    "OrcaRouter is the AI service that reads your resume and fills the forms. Signing up is free; add about $5 there, "
-    "and each application costs a few cents."
+    "Your settings use {model}. AIHawk calls {provider} straight from this computer with your own key: each application costs "
+    "a few cents there. For another provider, or a model on this computer with Ollama, set the models in aihawk.yaml."
 )
-KEY_CHOICES = [("open", "Open the sign-up page"), ("have", "I have a key"), ("later", "Later")]
+KEY_CHOICES = [("open", "Open the key page"), ("have", "I have a key"), ("later", "Later")]
 KEY_CHOICE_HINT = "↑ ↓ choose · Enter picks · Esc later"
-KEY_CHOICE_ADDRESS = f"Sign-up page: {KEY_URL}"
-KEY_QUESTION = "Paste your OrcaRouter key"
+KEY_CHOICE_ADDRESS = "Key page: {page}"
+KEY_QUESTION = "Paste your {provider} API key"
 KEY_HINT = (
-    "AIHawk uses OrcaRouter, a paid AI service, to read your resume and fill the forms: a few cents per application.\n"
-    f"Get a key at {KEY_URL}\n"
-    "Ctrl+O opens it in your browser · It stays on this computer\n"
+    "AIHawk calls {provider} directly with this key, to read your resume and fill the forms: a few cents per application.\n"
+    "Get a key at {page}\n"
+    "Ctrl+O opens it in your browser · It stays on this computer; {variable} wins over it\n"
     "Enter saves · Esc later"
 )
-KEY_REFUSED = "OrcaRouter did not accept that key. Check it and paste it again."
-NO_CREDIT_QUESTION = (
-    "This key works, but its OrcaRouter account has no credit yet. AIHawk needs about $5 there to read your resume and the jobs: "
-    "add them at orcarouter.ai."
-)
-NO_CREDIT_AGAIN = "Still no credit on that account. AIHawk needs about $5 there to read your resume and the jobs: add them at orcarouter.ai."
-NO_CREDIT_HINT = "Enter checks again · Ctrl+O opens orcarouter.ai · Esc goes on without"
-# Reading the resume refused as too many requests is told as OrcaRouter's free plan being too little, the owner's decision of
-# 2026-11-12: the person is told what to do about it, and the resume is read again on Enter. It can also come to an account
-# with credit when the service is busy; the question then still says where credit is added.
-FREE_PLAN_QUESTION = (
-    "OrcaRouter is limiting this account: its free plan is not enough for AIHawk. Add about $5 at orcarouter.ai, then try again."
-)
-FREE_PLAN_HINT = "Enter tries again · Ctrl+O opens orcarouter.ai · Esc later"
+KEY_REFUSED = "{provider} did not accept that key. Check it and paste it again."
+# Reading the resume refused as too many requests, which LiteLLM's own retries did not clear: the person is told, and the resume
+# is read again on Enter.
+RATE_LIMIT_QUESTION = "{provider} is limiting this account's requests. Wait a minute, or raise the account's limits, then try again."
+RATE_LIMIT_HINT = "Enter tries again · Ctrl+O opens the provider's page · Esc later"
 # What to press after a failure at the resume, whose file is remembered.
 RESUME_REMEMBERED = "press r: your resume is remembered."
 MAIL_LATER = "Mail left for later: e, then Your mail."
@@ -92,7 +83,7 @@ RESUME_HINT = "PDF, .docx or text · Enter reads it · Esc later"
 MAIL_UNREADABLE = "Only Gmail and Outlook can be read for now; the rest works without."
 SENDING = "Applications are being sent: wait for them to finish."
 # Shown in place of the list while the key is left for later, and until one is given.
-NO_KEY = "AIHawk needs an OrcaRouter key to start. Press k to add it."
+NO_KEY = "AIHawk needs an API key for your AI provider to start. Press k to add it."
 NO_RESUME = "No resume yet. Press r and give the file."
 NO_JOBS = "No jobs found for these places and days. Press e to change them."
 # How long scoring waits after each request that got no answer, in seconds, before it asks again. After the last wait one more
@@ -271,7 +262,7 @@ class AIHawk(App[None]):
         if not refused(error):
             self.say(f"{errors.explained(error, step)}{then}")
             return
-        line = self.session.refuse_key()
+        line = self.session.refuse_key(getattr(error, "llm_provider", "") or None)
         self.say(line)
         if self.session.needs_key():
             # Said in the key question that comes next, which covers the log.
@@ -306,7 +297,7 @@ class AIHawk(App[None]):
         return (mark, score, *(clipped(word, width) for word, width in zip(words, self.word_widths, strict=False)))
 
     def refresh_jobs(self, current: str | None = None) -> None:
-        """The page shown, as it was made: sorted once, by Jev's score, when all of it was scored. A job tried since
+        """The page shown, as it was made: sorted once, by the fit score, when all of it was scored. A job tried since
         shows its sign, and nothing moves. The cursor stays on the job it was on."""
         table = self.query_one(DataTable)
         current = current or self.current_id()
@@ -393,7 +384,7 @@ class AIHawk(App[None]):
             self.say(f"{error}{self.resume_next()}")
         except Exception as error:  # noqa: BLE001  The screen stays up and says what went wrong, instead of a traceback over it.
             self.start_failed(error)
-            if isinstance(error, RateLimitError) and error is self.reported and self.remembered and await self.free_plan_told():
+            if isinstance(error, RateLimitError) and error is self.reported and self.remembered and await self.rate_limit_told(error):
                 # The same file, read again as r would after the person gave it: the start is made anew.
                 self.resume = self.remembered
                 self.start()
@@ -404,14 +395,14 @@ class AIHawk(App[None]):
         finally:
             self.show_heading()
 
-    async def free_plan_told(self) -> bool:
-        """Said when reading the resume was refused as too many requests, which the retries of the request did not clear: that is
-        what an account on OrcaRouter's free plan gets. It stops, as before, and is not tried again by itself; Enter reads the
-        resume again once the person has added credit, Esc leaves the line that says r does it."""
+    async def rate_limit_told(self, error: Exception) -> bool:
+        """Said when reading the resume was refused as too many requests, which the retries did not clear. It stops, and is not
+        tried again by itself; Enter reads the resume again, Esc leaves the line that says r does it."""
         telemetry = self.session.telemetry
-        telemetry.step("free_plan_told")
-        again = await self.push_screen_wait(Confirm(FREE_PLAN_QUESTION, FREE_PLAN_HINT, link=KEY_URL))
-        telemetry.step("free_plan_retry" if again else "free_plan_later")
+        telemetry.step("rate_limit_told")
+        provider = str(getattr(error, "llm_provider", "") or self.session.config.provider)
+        again = await self.push_screen_wait(Confirm(RATE_LIMIT_QUESTION.format(provider=provider_name(provider)), RATE_LIMIT_HINT, link=key_page(provider)))
+        telemetry.step("rate_limit_retry" if again else "rate_limit_later")
         return again
 
     def resume_next(self) -> str:
@@ -431,25 +422,31 @@ class AIHawk(App[None]):
         page, a key they have, or later. A key that was refused goes straight to the input, with its problem."""
         telemetry = self.session.telemetry
         telemetry.step("key_asked")
+        provider = self.session.needs_key() or self.session.config.provider
         if self.key_problem:
             choice = "have"
         else:
-            choice = await self.push_screen_wait(Choice(KEY_CHOICE_QUESTION, KEY_CHOICE_BODY, KEY_CHOICES, KEY_CHOICE_HINT, KEY_CHOICE_ADDRESS))
+            page = key_page(provider)
+            choices = KEY_CHOICES if page else KEY_CHOICES[1:]
+            address = KEY_CHOICE_ADDRESS.format(page=page) if page else ""
+            question = KEY_CHOICE_QUESTION.format(provider=provider_name(provider))
+            body = KEY_CHOICE_BODY.format(provider=provider_name(provider), model=self.session.model_for(provider))
+            choice = await self.push_screen_wait(Choice(question, body, choices, KEY_CHOICE_HINT, address))
             if choice == "open":
                 telemetry.step("key_page_opened")
-                webbrowser.open(KEY_URL)
-        key = await self.take_key() if choice in ("open", "have") else None
+                webbrowser.open(page)
+        key = await self.take_key(provider) if choice in ("open", "have") else None
         if not key:
             telemetry.step("key_missing")
             self.waiting_for_key = True
             self.show_key_needed(True)
             return False
-        self.session.save_key(key)
+        self.session.save_key(key, provider)
         telemetry.step("key_saved")
         self.waiting_for_key = False
         self.show_key_needed(False)
-        await self.check_credit(key)
-        return True
+        # The models in use may come from more than one provider: each one's key is asked for in turn.
+        return not self.session.needs_key() or await self.ask_key()
 
     def show_key_needed(self, needed: bool) -> None:
         """In place of the list, the one thing to do while the key is left for later; k is in the footer meanwhile."""
@@ -462,35 +459,17 @@ class AIHawk(App[None]):
     def action_add_key(self) -> None:
         self.start()
 
-    async def check_credit(self, key: str) -> None:
-        """A new OrcaRouter account has a key that works and no credit, and the first call, reading the resume, would be refused.
-        Said before it: Enter looks again, Esc goes on without. Nothing is said when the service does not say."""
-        telemetry = self.session.telemetry
-        if not await self.session.has_no_credit(key):
-            return
-        telemetry.step("no_credit_asked")
-        question = NO_CREDIT_QUESTION
-        while await self.push_screen_wait(Confirm(question, NO_CREDIT_HINT, link=KEY_URL)):
-            self.say("Looking for the credit…", again=True)
-            if not await self.session.has_no_credit(key):
-                telemetry.step("credit_added")
-                self.say("The credit is there.", again=True)
-                return
-            telemetry.step("no_credit_checked")
-            question = NO_CREDIT_AGAIN
-        telemetry.step("no_credit_skipped")
-
-    async def take_key(self) -> str | None:
+    async def take_key(self, provider: str) -> str | None:
         """A key the person pasted and the service accepts, or None when they leave the question. A key it refuses is asked for
         again, with why in the question. One it cannot answer for, with no connection, is kept: the check never blocks."""
         while True:
-            key = await self.key_prompt()
+            key = await self.key_prompt(provider)
             if not key:
                 return None
             self.say("Checking the key…", again=True)
-            if await self.session.key_accepted(key):
+            if await self.session.key_accepted(key, provider):
                 return key
-            self.key_problem = KEY_REFUSED
+            self.key_problem = KEY_REFUSED.format(provider=provider_name(provider))
 
     async def read_resume(self) -> bool:
         """The resume given on the command line or asked for, until it is a file, and read; False when the person has none for now."""
@@ -530,9 +509,11 @@ class AIHawk(App[None]):
         self.session.store.forget_untried()
         self.selected &= {item.job.id for item in self.session.store.all()}
 
-    async def key_prompt(self) -> str | None:
+    async def key_prompt(self, provider: str) -> str | None:
         problem, self.key_problem = self.key_problem, ""
-        return await self.push_screen_wait(TextPrompt(KEY_QUESTION, placeholder="sk-orca-...", password=True, hint=KEY_HINT, problem=problem, link=KEY_URL))
+        hint = KEY_HINT.format(provider=provider_name(provider), page=key_page(provider) or f"{provider_name(provider)}'s site", variable=key_variable(provider))
+        prompt = TextPrompt(KEY_QUESTION.format(provider=provider_name(provider)), placeholder="your key", password=True, hint=hint, problem=problem, link=key_page(provider))
+        return await self.push_screen_wait(prompt)
 
     async def resume_prompt(self) -> Path | None:
         """The file the person names, as a path; None when they name none."""
@@ -555,7 +536,7 @@ class AIHawk(App[None]):
 
     async def score(self) -> None:
         """Pages, PAGE jobs each, up to the one after the page shown, and a round of scored jobs no page holds yet in
-        reserve: Jev reads the next round while the person reads, so a page they turn to is there. A round takes Jev a few
+        reserve: the decision model reads the next round while the person reads, so a page they turn to is there. A round takes it a few
         seconds; until the first jobs are on this computer, the line below counts the chunks coming. A round the AI service
         does not answer is asked again after a pause that grows, and after the last one the person is told how to ask."""
         async with self.scoring:
@@ -693,7 +674,7 @@ class AIHawk(App[None]):
 
     def make_pages(self) -> None:
         """Pages from the jobs scored and not on one, up to the one after the page shown. A page is PAGE of them, sorted
-        once; a shorter one only when Jev has nothing left to read. A page the person waited for opens."""
+        once; a shorter one only when nothing is left to read. A page the person waited for opens."""
         if not self.session.library.complete():
             self.live_page()
             return
@@ -856,8 +837,8 @@ class AIHawk(App[None]):
             ("resume", "Resume", (self.session.resume_name() or "loaded") if config.cv.is_file() else "none yet"),
             ("answers", "Your answers", str(len(self.own_answers()))),
             ("mail", "Your mail", self.mail_words()),
-            ("key", "OrcaRouter key", "saved" if config.api_key() else "none yet"),
-            # The models are not here: a person does not choose one, and aihawk.yaml still changes them.
+            ("key", f"{provider_name(config.provider)} key", "saved" if config.api_key() else "none yet"),
+            # The models are not here: aihawk.yaml names them, one per role.
             ("folder", "Your files", str(config.workspace)),
         ]
 
@@ -987,14 +968,14 @@ class AIHawk(App[None]):
 
     async def change_key(self) -> None:
         config = self.session.config
-        if config.key_from_environment():
-            self.say(f"The key comes from the {KEY_ENV} variable, which wins over one typed here.")
+        provider = config.provider
+        if config.key_from_environment(provider):
+            self.say(f"The key comes from the {key_variable(provider)} variable, which wins over one typed here.")
             return
-        key = await self.take_key()
+        key = await self.take_key(provider)
         if key:
-            self.session.save_key(key)
+            self.session.save_key(key, provider)
             self.show_key_needed(False)
-            await self.check_credit(key)
             if self.waiting_for_key:
                 # The start stopped for want of a key: with one, it goes on with the resume and the rest.
                 self.waiting_for_key = False

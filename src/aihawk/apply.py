@@ -28,11 +28,10 @@ import openai
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, TextContent
-from openai import AsyncOpenAI
 
-from aihawk.config import DEFAULT_BASE_URL, DEFAULT_MODEL, DRY_RUN_ENV, KEY_ENV, dry_run
+from aihawk.config import DRY_RUN_ENV, dry_run
 from aihawk.database import Job
-from aihawk.llm import SPEND, chat, not_answering, structured
+from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
 from aihawk.store import Proof, safe_name
@@ -81,13 +80,9 @@ WHY_NOT_SENT = {
     REFUSED_BY_FORM: "the form refused it",
     DRY_RUN: "it was a trial, nothing is sent",
     "other": "the form could not be filled",
-    "no_credit": "your OrcaRouter credit is finished: add credit at orcarouter.ai",
-    "free_calls_used": "the free calls for today are used up: add credit at orcarouter.ai",
-    "key_limit": "this key's own limit is used up: raise it at orcarouter.ai",
-    "spend_limit": "this key reached its spending limit for now",
-    "budget": "your OrcaRouter budget for this month is used up",
-    "model_not_allowed": "this key is not allowed to use the models AIHawk needs",
-    "refused_other": "OrcaRouter refused this key for the request",
+    "no_credit": "your AI provider account has no credit or quota left",
+    "no_access": "your AI provider refused this key for the request",
+    "no_model": "your AI provider does not know the model in Settings",
     **BLOCKER_WHY,
 }
 
@@ -368,16 +363,6 @@ def _blocked(summary: str, reason: str, steps: int, stuck: dict[str, Any] | None
     return Report("blocked", summary, blocked_by=reason, steps=steps, stuck=stuck)
 
 
-def judge_model(client_base_url: object, model: str) -> str:
-    """The model that reads a run's last calls to say whether it is stuck. On OrcaRouter it is DEFAULT_MODEL, whatever model
-    fills the form: a weak forms model judging its own loop did not see it (242 of the 281 applications that ended stuck came
-    from one computer on a small model, which judged its own runs). The client's own address decides, not a constant: where it
-    points elsewhere DEFAULT_MODEL may not exist, and a check that fails ends nothing, so there the person's model, the only
-    one known to exist, judges."""
-    host = urlsplit(str(client_base_url)).hostname
-    return DEFAULT_MODEL if host and host == urlsplit(DEFAULT_BASE_URL).hostname else model
-
-
 def _tool_name(name: str) -> str:
     """A tool's name as it may be counted for the makers: only the browser server's own kind of name, since a model can call
     anything, and a name it made up could hold what it should not."""
@@ -440,7 +425,7 @@ class _Watch:
         counts = Counter(_tool_name(call.name) for call in self.calls[-LOOP_CHECK_CALLS:])
         self.stuck = {"by": by, "turn": self.turns, "calls": dict(counts.most_common())}
 
-    async def after(self, client: AsyncOpenAI, model: str) -> tuple[str, str]:
+    async def after(self, client: Gateway, model: str) -> tuple[str, str]:
         """At the end of a turn: why the run ends, and what the model is told; each "" when there is nothing."""
         if cycle := self._repeats(LOOP_STOP):
             self._stopped("repeat")
@@ -457,12 +442,11 @@ class _Watch:
         self.warned = bool(cycle)
         return "", warning
 
-    async def _stuck(self, client: AsyncOpenAI, model: str) -> str:
+    async def _stuck(self, client: Gateway, model: str) -> str:
         """Why the run is going round in circles, when a model reading its last calls is sure of it; "" otherwise."""
         lines = "\n".join(call.line for call in self.calls[-LOOP_CHECK_CALLS:])
         try:
-            judge = judge_model(getattr(client, "base_url", ""), model)
-            verdict = await patiently(lambda: structured(client, judge, LOOP_CHECK_SYSTEM, lines, "loop_check", LOOP_CHECK_SCHEMA))
+            verdict = await patiently(lambda: structured(client, model, LOOP_CHECK_SYSTEM, lines, "loop_check", LOOP_CHECK_SCHEMA))
         except Exception:  # noqa: BLE001  A check that fails leaves the run to go on.
             return ""
         return str(verdict.get("reason", "")) if verdict.get("stuck") and float(verdict.get("confidence", 0)) >= LOOP_CHECK_SURE else ""
@@ -483,14 +467,14 @@ async def _not_one(session: Browser, selector: str) -> str:
     return f"{selector} matches {count} elements on this page, and a click sends only the first. Name the one control that sends the form, then call finish_form again."
 
 
-async def fill_form(session: Browser, tools: list[dict[str, Any]], client: AsyncOpenAI, model: str, brief: str, guidance: str = "", page_rules: str = "") -> Report:
+async def fill_form(session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, guidance: str = "", page_rules: str = "") -> Report:
     """The model works on the open page until it calls finish_form; returns how it ended. There is no limit on steps:
     a form takes the steps it needs, and the watch ends a run that goes nowhere."""
     messages: list[Any] = [{"role": "system", "content": instructions(guidance, page_rules)}, {"role": "user", "content": brief}]
     watch = _Watch()
     while True:
-        response, request_id = await patiently(lambda: chat(client, model=model, messages=messages, tools=[*tools, FINISH_TOOL]))
-        SPEND.note(model, getattr(response, "usage", None), request_id)
+        response = await patiently(lambda: chat(client, model=model, messages=messages, tools=[*tools, FINISH_TOOL]))
+        SPEND.note(model, getattr(response, "usage", None))
         message = response.choices[0].message
         messages.append(message.model_dump(exclude_none=True))
         if not message.tool_calls:
@@ -571,7 +555,7 @@ async def _address_now(session: Browser) -> str:
     return ""
 
 
-async def _read_result(session: Browser, client: AsyncOpenAI, model: str, guidance: str, address: str) -> tuple[str, dict[str, Any]]:
+async def _read_result(session: Browser, client: Gateway, model: str, guidance: str, address: str) -> tuple[str, dict[str, Any]]:
     """The page's text, and what the verifying model makes of it after a send."""
     text = tool_text(await session.call_tool("browser_read_text", {"selector": "body"}))
     return text, await patiently(lambda: structured(client, model, verify_system(guidance), f"The page's address: {address}\n\n{text}", "submit_outcome", VERIFY_SCHEMA))
@@ -598,7 +582,7 @@ async def _invalid_fields(session: Browser) -> str:
     return "; ".join(field for field in fields if isinstance(field, str)) if isinstance(fields, list) else ""
 
 
-async def submit_and_verify(session: Browser, client: AsyncOpenAI, model: str, selector: str, summary: str, guidance: str, shot: Path) -> Outcome:
+async def submit_and_verify(session: Browser, client: Gateway, model: str, selector: str, summary: str, guidance: str, shot: Path) -> Outcome:
     at = datetime.now(UTC).isoformat(timespec="seconds")
     before = None
     with suppress(Exception):
@@ -759,7 +743,7 @@ def _secrets_in(answers: str) -> tuple[str, ...]:
 async def run_on_page(
     session: Browser,
     tools: list[dict[str, Any]],
-    client: AsyncOpenAI,
+    client: Gateway,
     model: str,
     job: Job,
     cv_text: str,
@@ -898,10 +882,14 @@ async def _open_browser(session: Browser, profile: Path) -> None:
         await asyncio.sleep(OPEN_RETRY_S)
 
 
+# The variables that hold a model provider's key or a cloud's credentials, kept from the browser.
+SECRET_VARIABLE = re.compile(r"API_KEY$|_SECRET|_TOKEN$|^AWS_|^AZURE_|^GOOGLE_APPLICATION_CREDENTIALS$", re.IGNORECASE)
+
+
 def server_parameters(upload_dir: Path, home: Path) -> StdioServerParameters:
-    # The browser is given the environment without the model's key: nothing it does needs that key.
+    # The browser is given the environment without the providers' keys: nothing it does needs them.
     environment = {
-        **{name: value for name, value in os.environ.items() if name != KEY_ENV},
+        **{name: value for name, value in os.environ.items() if not SECRET_VARIABLE.search(name)},
         "INVISIBLE_MCP_HOST_MANAGED": "1",
         "INVISIBLE_MCP_UPLOAD_DIRS": str(upload_dir),
         "INVISIBLE_MCP_HOME": str(home),
@@ -930,7 +918,7 @@ async def _server(upload_dir: Path, home: Path) -> AsyncIterator[tuple[Browser, 
 
 
 async def apply_to_job(
-    client: AsyncOpenAI,
+    client: Gateway,
     model: str,
     job: Job,
     cv_text: str,

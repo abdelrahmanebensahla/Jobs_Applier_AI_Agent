@@ -25,12 +25,11 @@ from aihawk.apply import (
     apply_to_job,
     fill_form,
     instructions,
-    judge_model,
     run_on_page,
     server_parameters,
     sign_in,
 )
-from aihawk.config import DEFAULT_BASE_URL, DEFAULT_MODEL, DRY_RUN_ENV
+from aihawk.config import DRY_RUN_ENV
 from aihawk.database import Job
 from fakes import ScriptedBrowser, ScriptedModel, tool_call
 
@@ -49,11 +48,13 @@ def ready(selector: str = "#send") -> list[Any]:
 # Not every clickable sends: a form's step, a link to read on, a button that edits, all pass.
 
 
-def test_the_browser_is_given_the_environment_without_the_model_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ORCAROUTER_API_KEY", "secret")
+def test_the_browser_is_given_the_environment_without_the_providers_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "AWS_SECRET_ACCESS_KEY", "HF_TOKEN"):
+        monkeypatch.setenv(name, "secret")
     monkeypatch.setenv("PATH_ALIKE", "kept")
     environment = server_parameters(tmp_path, tmp_path).env
-    assert "ORCAROUTER_API_KEY" not in environment and environment["PATH_ALIKE"] == "kept"
+    assert not {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "AWS_SECRET_ACCESS_KEY", "HF_TOKEN"} & set(environment)
+    assert environment["PATH_ALIKE"] == "kept"
 
 
 @pytest.fixture(autouse=True)
@@ -259,42 +260,14 @@ def test_a_loop_no_fingerprint_sees_is_stopped_when_a_model_is_sure_of_it(monkey
 WEAK = "qwen2.5-coder-14b-instruct"
 
 
-@pytest.mark.parametrize(
-    ("base_url", "judge"),
-    [
-        (DEFAULT_BASE_URL, DEFAULT_MODEL),
-        (DEFAULT_BASE_URL + "/", DEFAULT_MODEL),
-        ("https://openrouter.ai/api/v1", WEAK),
-        ("http://localhost:11434/v1", WEAK),
-        ("", WEAK),
-    ],
-)
-def test_the_judge_is_the_default_model_on_orcarouter_and_the_persons_model_anywhere_else(base_url: str, judge: str) -> None:
-    assert judge_model(base_url, WEAK) == judge
-
-
-def _judged_run(base_url: str | None) -> ScriptedModel:
-    """A run that reaches the loop check, whose client is at `base_url` (none: a client that says nothing of where it is)."""
+def test_the_loop_check_asks_the_persons_own_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No model is assumed to exist but the ones in the settings: the forms model judges its own run."""
+    monkeypatch.setattr(apply_module, "LOOP_CHECK_AFTER", 2)
     verdict = json.dumps({"stuck": False, "confidence": 0.1, "reason": "progress"})
     steps = [[tool_call("browser_press_key", key="ArrowDown")], [tool_call("browser_press_key", key="ArrowDown")], verdict]
     model = ScriptedModel(*steps, [tool_call("finish_form", status="blocked", summary="went on", submit_selector="")])
-    if base_url is not None:
-        model.base_url = base_url  # type: ignore[attr-defined]
     asyncio.run(fill_form(_MovingList(), [], model, WEAK, "brief"))  # type: ignore[arg-type]
-    return model
-
-
-def test_the_loop_check_asks_the_default_model_when_the_client_is_on_orcarouter(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(apply_module, "LOOP_CHECK_AFTER", 2)
-    model = _judged_run(DEFAULT_BASE_URL + "/")
-    # The turns that fill the form use the person's model; only the check is asked of the default one.
-    assert [request["model"] for request in model.requests] == [WEAK, WEAK, DEFAULT_MODEL, WEAK]
-
-
-@pytest.mark.parametrize("base_url", ["https://example.test/v1", None])
-def test_the_loop_check_asks_the_persons_model_when_the_client_is_elsewhere(monkeypatch: pytest.MonkeyPatch, base_url: str | None) -> None:
-    monkeypatch.setattr(apply_module, "LOOP_CHECK_AFTER", 2)
-    assert {request["model"] for request in _judged_run(base_url).requests} == {WEAK}
+    assert {request["model"] for request in model.requests} == {WEAK}
 
 
 def test_a_run_stopped_for_the_exact_repeat_says_so_with_the_tool_names_and_nothing_of_their_arguments() -> None:
@@ -757,7 +730,7 @@ def slow_down(headers: dict[str, str] | None = None, status: int = 429) -> Excep
     import httpx
     from openai import APIStatusError, RateLimitError
 
-    request = httpx.Request("POST", "https://api.orcarouter.ai/v1/chat/completions")
+    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
     return (RateLimitError if status == 429 else APIStatusError)(f"Error code: {status}", response=httpx.Response(status, headers=headers or {}, request=request), body=None)
 
 

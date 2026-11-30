@@ -12,12 +12,12 @@ from typing import Any
 from xml.etree import ElementTree
 
 import yaml
-from openai import AsyncOpenAI, BadRequestError, InternalServerError, NotFoundError
+from openai import BadRequestError, InternalServerError, NotFoundError
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
 from aihawk.config import CONFIG_FILE, Config, ConfigError, load_config
-from aihawk.llm import structured
+from aihawk.llm import Gateway, structured
 from aihawk.store import ACCOUNT_PASSWORD, Store
 
 PASSWORD_LENGTH = 20
@@ -169,15 +169,13 @@ def read_resume(path: Path) -> str:
     return text
 
 
-# The quick model's route refusing the request (400), not knowing the model (404) or not answering (5xx): the resume is
-# read again with the forms model. On 2026-11-21 OrcaRouter's route for google/gemini-3.5-flash refused the profile's schema
-# every time ("Unknown name additionalProperties" in its nested lists), then answered 503: 23 computers stopped there in a
-# week, 11 of them for good, while deepseek-v4.1-flash read the same resume with the same schema.
+# The quick model refusing the request (400: a small model or a local one may not take the profile's nested schema), not being
+# known (404) or not answering (5xx): the resume is read again with the forms model.
 FALLBACK_ERRORS = (BadRequestError, NotFoundError, InternalServerError)
 
 
-async def read_profile(client: AsyncOpenAI, config: Config, cv: str) -> dict[str, Any]:
-    """What the search needs from the resume: asked of the quick model, and of the forms model when the quick one's route
+async def read_profile(client: Gateway, config: Config, cv: str) -> dict[str, Any]:
+    """What the search needs from the resume: asked of the quick model, and of the forms model when the quick one
     refuses or does not answer. A refused key or an empty account is not that: it fails the same way on any model."""
     try:
         return await structured(client, config.quick_model, PROFILE_SYSTEM, cv, "search_profile", PROFILE_SCHEMA)
@@ -187,7 +185,7 @@ async def read_profile(client: AsyncOpenAI, config: Config, cv: str) -> dict[str
         return await structured(client, config.model, PROFILE_SYSTEM, cv, "search_profile", PROFILE_SCHEMA)
 
 
-async def install_resume(client: AsyncOpenAI, config: Config, path: Path, store: Store) -> dict[str, Any]:
+async def install_resume(client: Gateway, config: Config, path: Path, store: Store) -> dict[str, Any]:
     """Read the resume and write what the search needs. What the person already answered stays."""
     cv = read_resume(path)
     profile = await read_profile(client, config, cv)

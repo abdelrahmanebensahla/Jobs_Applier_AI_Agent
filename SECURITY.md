@@ -22,7 +22,7 @@ AIHawk reads job pages written by strangers, fills their forms, and sends applic
 
 ## Where keys and sign-ins are kept
 
-- The OrcaRouter key comes from the `ORCAROUTER_API_KEY` environment variable, or from a file named `key` in the AIHawk folder.
+- Each provider's key comes from its own environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...), or from `keys.yaml` in the AIHawk folder, readable by its owner alone. The browser is started without any variable that holds a key.
 - The AIHawk folder is `~/.aihawk`. It also holds the CV, the answers and the account password (sealed: encrypted in the `answers` table of `data/jobs.db` with a key in `data/secret.key`, so the two files together open it and either alone does not), the job data, what was sent (`applied.csv` and `data/proofs/`) and the browser profile (`browser-profile/`), which keeps the person's sign-ins.
 - Do not paste a key, a browser profile or a folder from the AIHawk folder into an issue or a pull request.
 
@@ -38,6 +38,6 @@ AIHawk reads job pages written by strangers, fills their forms, and sends applic
 
 - **It goes out in your name, unread.** Where your resume says nothing, the model writes "Please see my attached CV", picks the closest option or a plausible number, and ticks the boxes the form requires, the right to work included. You answer for all of it, and some sites do not allow this.
 - **Nothing checks the model in the browser.** It could send early or half filled: [SECURITY.md](SECURITY.md).
-- **Your data.** Your CV and the pages go to OrcaRouter and its providers. The rest stays in `~/.aihawk`.
+- **Your data.** Your CV and the pages go to the AI provider you configured, directly, and to no one else; with a local model they stay on your computer. The rest stays in `~/.aihawk`. Nothing is sent to the makers of AIHawk.
 - **Downloads.** About 0.7 GB of jobs at the first start (the last 15 days; the whole database, 60 days, is about 2 GB) and a browser of 268 MB on Windows or 304 MB on Linux.
 - **The job data is not ours.** Some sources state no licence, and one asks not to be republished: [every source](docs/data-sources.md).

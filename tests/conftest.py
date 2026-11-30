@@ -53,20 +53,17 @@ def no_posting_check_over_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def no_key_check_over_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A key typed in is tried against the service: in a test the service cannot be reached, which never blocks a key; its
-    account's credit is read from the balance page, which a test answers with some."""
+def no_model_over_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reaches a real provider: a gateway a test did not script cannot connect, which a key check takes as no answer
+    (the key is kept), and anything else as a service that cannot be reached."""
     from openai import APIConnectionError
 
-    from aihawk import session
+    from aihawk import llm
 
-    async def unreachable(path: str, cast_to: type) -> dict[str, Any]:
-        if path == "/tools/balance":
-            # The balance page says what credit is left: by default the account has some, so no test is asked about it.
-            return {"success": True, "data": {"wallet_usd": 5.0, "spendable_usd": 5.0}}
-        raise APIConnectionError(request=httpx.Request("GET", "https://api.orcarouter.ai/v1" + path))
+    async def unreachable(**request: Any) -> Any:
+        raise APIConnectionError(request=httpx.Request("POST", "https://provider.test/v1/chat/completions"))
 
-    monkeypatch.setattr(session.Session, "key_client", lambda self, key: SimpleNamespace(get=unreachable))
+    monkeypatch.setattr(llm, "_litellm_complete", lambda: unreachable)
 
 
 @pytest.fixture(autouse=True)

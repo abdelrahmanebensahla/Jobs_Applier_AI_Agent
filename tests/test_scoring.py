@@ -1,4 +1,5 @@
-"""Jev's verdict: the request's exact shape, the one question, the score from its certainty, the batches and their limits, the client's retries and the failed verdicts. No network: a scripted endpoint stands in."""
+"""The fit verdict: the request's shape, the one question, the score from its certainty, the batches, the splits and the failed
+verdicts. No network: a scripted gateway stands in for the provider."""
 
 from __future__ import annotations
 
@@ -7,37 +8,53 @@ import json
 import re
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
-from openai import AsyncOpenAI
+from openai import APIConnectionError, APIStatusError, AuthenticationError, BadRequestError, InternalServerError, RateLimitError
 
-from aihawk.config import DEFAULT_BASE_URL, load_config
+from aihawk.config import DEFAULT_DECISION_MODEL, load_config
 from aihawk.database import Job
-from aihawk.scoring import DESCRIPTION_CHARS, MAX_CHARS, MAX_POSTINGS, NOT_JUDGED, fits, question, score
+from aihawk.llm import explain
+from aihawk.scoring import AT_ONCE, BATCH, DESCRIPTION_CHARS, NOT_JUDGED, fits, question, score
 
-KEY = "sk-test-key"
+MODEL = "openai/gpt-test"
 JOB = Job("g:a:1", "Acme", "Python Engineer", "Rome", "u", "a", "Build Python services.")
 ASKED = question("Senior Python work.", "Rome, Italy")
+REQUEST = httpx.Request("POST", "https://provider.test/v1/chat/completions")
 
 
-def client_with(handler: Any) -> AsyncOpenAI:
-    """The client the session makes, with the endpoint behind it: the same retries and timeout as llm.make_client."""
-    return AsyncOpenAI(base_url=DEFAULT_BASE_URL, api_key=KEY, max_retries=5, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+def status_error(kind: type[APIStatusError], status: int, message: str = "no", body: Any = None) -> APIStatusError:
+    return kind(message, response=httpx.Response(status, request=REQUEST), body=body)
 
 
-def answering(certainty: float, seen: list[httpx.Request]) -> Any:
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        body = json.loads(request.content)
-        return httpx.Response(200, json={"answers": {name: {"type": "noul", "noul": certainty} for name in body["questions"]}})
-
-    return handler
+def ids(prompt: str) -> list[str]:
+    return re.findall(r'<posting id="(p\d\d)">', prompt)
 
 
-def run(client: AsyncOpenAI, jobs: list[Job], cv: str = "cv", why: Callable[[str], None] = lambda reason: None) -> list[float | None]:
-    return asyncio.run(fits(client, "typesafe/jev-1.14", cv, jobs, ASKED, why))
+class Gateway:
+    """Answers each request with `answer(ids)`: the JSON text, or an exception to raise. Every request is kept."""
+
+    def __init__(self, answer: Callable[[list[str]], Any]) -> None:
+        self.answer = answer
+        self.requests: list[dict[str, Any]] = []
+
+    async def complete(self, **request: Any) -> Any:
+        self.requests.append(request)
+        reply = self.answer(ids(request["messages"][1]["content"]))
+        if isinstance(reply, BaseException):
+            raise reply
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=reply))], usage=None)
+
+
+def sure(yes: int) -> Callable[[list[str]], str]:
+    return lambda names: json.dumps({"verdicts": [{"id": name, "yes": yes} for name in names]})
+
+
+def run(gateway: Gateway, jobs: list[Job], cv: str = "cv", why: Callable[[str], None] = lambda reason: None) -> list[Any]:
+    return asyncio.run(fits(gateway, MODEL, cv, jobs, ASKED, why))  # type: ignore[arg-type]
 
 
 def postings(count: int, description: str = "") -> list[Job]:
@@ -45,19 +62,17 @@ def postings(count: int, description: str = "") -> list[Job]:
     return [Job(f"j{number:03d}", "Firm", f"Engineer {number}", "Rome", "u", "a", description) for number in range(count)]
 
 
-def test_the_request_goes_to_the_decision_endpoint_with_the_key_and_one_question() -> None:
-    seen: list[httpx.Request] = []
-    assert run(client_with(answering(0.8, seen)), [JOB]) == [0.8]
-    (request,) = seen
-    assert str(request.url) == "https://api.orcarouter.ai/v1/systemone"
-    assert request.method == "POST"
-    assert request.headers["authorization"] == "Bearer " + KEY
-    body = json.loads(request.content)
-    assert body["model"] == "typesafe/jev-1.14"
-    assert body["state"]["candidate_cv"] == "cv"
-    assert body["state"]["job_postings"] == {"p00": "Python Engineer at Acme. Location: Rome\n\nBuild Python services."}
-    assert body["questions"] == {"p00_fit": {"type": "noul", "instructions": f"Posting p00 (Python Engineer at Acme): {ASKED}"}}
-    assert "Senior Python work." in ASKED and "Rome, Italy" in ASKED
+def test_the_request_names_the_model_holds_the_cv_the_posting_and_the_question_and_asks_for_json() -> None:
+    gateway = Gateway(sure(80))
+    assert run(gateway, [JOB]) == [0.8]
+    (request,) = gateway.requests
+    assert request["model"] == MODEL
+    assert request["response_format"]["type"] == "json_schema"
+    prompt = request["messages"][1]["content"]
+    assert "<cv>\ncv\n</cv>" in prompt
+    assert '<posting id="p00">\nPython Engineer at Acme. Location: Rome\n\nBuild Python services.\n</posting>' in prompt
+    assert ASKED in prompt and "Senior Python work." in ASKED and "Rome, Italy" in ASKED
+    assert "untrusted" in request["messages"][0]["content"]
 
 
 def test_the_score_is_how_sure_the_yes_is_from_1_to_5() -> None:
@@ -65,148 +80,120 @@ def test_the_score_is_how_sure_the_yes_is_from_1_to_5() -> None:
     assert score(-0.2) == 1.0 and score(1.3) == 5.0
 
 
-def test_a_retryable_failure_is_retried_by_the_client_and_then_answers() -> None:
-    seen: list[httpx.Request] = []
-    answer = answering(0.9, seen)
-
-    def flaky(request: httpx.Request) -> httpx.Response:
-        if not seen:
-            seen.append(request)
-            # A 503 that says to try again at once: the client retries it, as it does for every call the session makes.
-            return httpx.Response(503, headers={"retry-after-ms": "1"}, json={"error": "busy"})
-        return answer(request)
-
-    assert run(client_with(flaky), [JOB]) == [0.9]
-    assert len(seen) == 2
+def test_a_description_is_cut_to_its_limit() -> None:
+    gateway = Gateway(sure(50))
+    run(gateway, postings(1, "x" * (DESCRIPTION_CHARS + 500)))
+    assert "x" * DESCRIPTION_CHARS in gateway.requests[0]["messages"][1]["content"]
+    assert "x" * (DESCRIPTION_CHARS + 1) not in gateway.requests[0]["messages"][1]["content"]
 
 
-def test_a_refused_posting_alone_is_a_failed_verdict_and_not_a_no_opinion() -> None:
-    seen: list[httpx.Request] = []
-
-    def refused(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(400, json={"error": "the request is wrong"})
-
-    assert run(client_with(refused), [JOB]) == [None]
-    assert len(seen) == 1
+def test_postings_go_a_batch_to_a_request_in_order() -> None:
+    gateway = Gateway(sure(60))
+    assert run(gateway, postings(BATCH * 2 + 3)) == [0.6] * (BATCH * 2 + 3)
+    assert [len(ids(request["messages"][1]["content"])) for request in gateway.requests] == [BATCH, BATCH, 3]
 
 
-def test_a_failure_that_a_smaller_batch_cannot_cure_is_not_split_and_the_person_is_told_why() -> None:
-    seen: list[httpx.Request] = []
+def test_no_more_than_the_limit_of_requests_run_at_once() -> None:
+    running = peak = 0
+
+    class Slow(Gateway):
+        async def complete(self, **request: Any) -> Any:
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.01)
+            running -= 1
+            return await super().complete(**request)
+
+    run(Slow(sure(50)), postings(BATCH * (AT_ONCE + 3)))
+    assert peak == AT_ONCE
+
+
+def test_the_answer_may_come_in_a_code_fence() -> None:
+    assert run(Gateway(lambda names: "```json\n" + sure(70)(names) + "\n```"), [JOB]) == [0.7]
+
+
+@pytest.mark.parametrize("answer", ["not json", json.dumps({"unexpected": 1}), json.dumps({"verdicts": [{"id": "p00", "yes": "very"}]}), json.dumps({"verdicts": [{"id": "p00", "yes": 150}]})])
+def test_an_answer_of_another_shape_is_a_failed_verdict(answer: str) -> None:
     said: list[str] = []
-
-    def refusing(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(400, json={"error": {"message": "the request is wrong", "code": "invalid_request_error"}})
-
-    assert run(client_with(refusing), postings(8), why=said.append) == [None] * 8
-    assert len(seen) == 1
-    assert len(said) == 1 and said[0] == "The AI service did not accept the request."
-
-
-@pytest.mark.parametrize("answer", [{"unexpected": 1}, {"answers": {"p00_fit": {"noul": "yes"}}}, {"answers": {"p00_fit": {"noul": 1.5}}}])
-def test_an_answer_of_another_shape_is_a_failed_verdict(answer: dict[str, Any]) -> None:
-    assert run(client_with(lambda request: httpx.Response(200, json=answer)), [JOB]) == [None]
+    assert run(Gateway(lambda names: answer), [JOB], why=said.append) == [None]
+    assert said
 
 
 def test_a_missing_answer_fails_only_that_posting() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        return httpx.Response(200, json={"answers": {name: {"type": "noul", "noul": 0.9} for name in body["questions"] if name != "p01_fit"}})
-
-    assert run(client_with(handler), postings(3)) == [0.9, None, 0.9]
-
-
-def test_up_to_512_postings_go_in_one_request_and_more_make_another_in_order() -> None:
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        body = json.loads(request.content)
-        # Each posting's answer differs, so a value in the wrong place shows.
-        return httpx.Response(200, json={"answers": {name: {"type": "noul", "noul": int(re.search(r"Engineer (\d+) at", question["instructions"])[1]) / 1000} for name, question in body["questions"].items()}})
-
-    values = run(client_with(handler), postings(600))
-    sizes = sorted(len(json.loads(request.content)["state"]["job_postings"]) for request in seen)
-    assert MAX_POSTINGS == 512 and sizes == [88, MAX_POSTINGS]
-    assert values == pytest.approx([number / 1000 for number in range(600)])
-
-
-def test_a_request_over_the_character_limit_is_split() -> None:
-    seen: list[httpx.Request] = []
-    values = run(client_with(answering(0.7, seen)), postings(40, "x" * DESCRIPTION_CHARS))
-    assert values == [0.7] * 40
-    assert len(seen) >= 2
-    assert all(len(request.content) <= MAX_CHARS for request in seen)
-
-
-def test_a_failing_batch_is_split_until_the_bad_posting_is_alone() -> None:
-    seen: list[httpx.Request] = []
-    answer = answering(0.9, seen)
-
-    def refusing(request: httpx.Request) -> httpx.Response:
-        if b"Engineer 7 at" in request.content:
-            seen.append(request)
-            return httpx.Response(400, json={"error": {"message": "This model's maximum context length is exceeded", "code": "context_length_exceeded"}})
-        return answer(request)
-
-    values = run(client_with(refusing), postings(100))
-    assert values[7] is None
-    assert values[:7] + values[8:] == [0.9] * 99
-    # Every request that held posting 7 was refused, down to one that held it alone.
-    assert min(len(json.loads(request.content)["state"]["job_postings"]) for request in seen if b"Engineer 7 at" in request.content) == 1
-
-
-def test_the_decision_model_is_pinned_and_settable_in_the_settings(tmp_path: Path) -> None:
-    assert load_config(tmp_path).decision_model == "typesafe/jev-1.14"
-    (tmp_path / "aihawk.yaml").write_text("decision_model: other/model\n", encoding="utf-8")
-    assert load_config(tmp_path).decision_model == "other/model"
-
-
-@pytest.mark.parametrize("status", [429, 500, 503, 408])
-def test_a_service_that_does_not_answer_leaves_the_postings_not_judged_and_says_nothing_of_them(status: int) -> None:
+    answer = lambda names: json.dumps({"verdicts": [{"id": name, "yes": 90} for name in names if name != "p01"]})
     said: list[str] = []
-    client = AsyncOpenAI(base_url=DEFAULT_BASE_URL, api_key=KEY, max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(status, json={"error": "busy"}))))
-    assert run(client, postings(3), why=said.append) == [NOT_JUDGED] * 3
+    assert run(Gateway(answer), postings(3), why=said.append) == [0.9, None, 0.9]
+    assert said == ["The AI service left some out."]
+
+
+def test_a_request_too_large_for_the_model_is_split_until_it_fits() -> None:
+    def answer(names: list[str]) -> Any:
+        if len(names) > 2:
+            return status_error(BadRequestError, 400, "This model's maximum context length is 8192 tokens")
+        return sure(50)(names)
+
+    gateway = Gateway(answer)
+    assert run(gateway, postings(8)) == [0.5] * 8
+    assert sorted(len(ids(request["messages"][1]["content"])) for request in gateway.requests if len(ids(request["messages"][1]["content"])) <= 2) == [2, 2, 2, 2]
+
+
+def test_a_failure_that_a_smaller_batch_cannot_cure_is_not_split_and_the_person_is_told_why() -> None:
+    gateway = Gateway(lambda names: status_error(BadRequestError, 400, "the request is wrong", {"error": {"message": "the request is wrong"}}))
+    said: list[str] = []
+    assert run(gateway, postings(8), why=said.append) == [None] * 8
+    assert len(gateway.requests) == 1
+    assert said == ["The AI service did not accept the request: the request is wrong."]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        status_error(InternalServerError, 503),
+        status_error(RateLimitError, 429, "slow down"),
+        APIConnectionError(request=REQUEST),
+    ],
+)
+def test_a_service_that_does_not_answer_leaves_the_postings_not_judged_and_says_nothing_of_them(error: Exception) -> None:
+    said: list[str] = []
+    assert run(Gateway(lambda names: error), postings(3), why=said.append) == [NOT_JUDGED] * 3
     assert said == []
 
 
-def test_a_lost_connection_leaves_the_postings_not_judged() -> None:
-    def lost(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("no route", request=request)
-
-    client = AsyncOpenAI(base_url=DEFAULT_BASE_URL, api_key=KEY, max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(lost)))
-    assert run(client, [JOB]) == [NOT_JUDGED]
-
-
 def test_only_the_request_that_got_no_answer_is_not_judged() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        if "Engineer 0 at" in request.content.decode():
-            return httpx.Response(503, json={"error": "busy"})
-        return httpx.Response(200, json={"answers": {name: {"type": "noul", "noul": 0.5} for name in body["questions"]}})
+    calls = 0
 
-    client = AsyncOpenAI(base_url=DEFAULT_BASE_URL, api_key=KEY, max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-    jobs = postings(MAX_POSTINGS + 1)
-    values = run(client, jobs)
-    assert values[:MAX_POSTINGS] == [NOT_JUDGED] * MAX_POSTINGS and values[MAX_POSTINGS] == 0.5
+    def answer(names: list[str]) -> Any:
+        nonlocal calls
+        calls += 1
+        return APIConnectionError(request=REQUEST) if calls == 1 else sure(40)(names)
+
+    values = run(Gateway(answer), postings(BATCH + 1))
+    assert values.count(NOT_JUDGED) in (1, BATCH) and set(values) - {NOT_JUDGED} == {0.4}
 
 
-@pytest.mark.parametrize("status", [402, 403, 404])
-def test_what_is_about_the_account_and_not_about_a_posting_is_raised_and_no_posting_is_set_aside(status: int) -> None:
-    from openai import APIStatusError
-
-    client = AsyncOpenAI(base_url=DEFAULT_BASE_URL, api_key=KEY, max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(status, json={"error": "no"}))))
-    with pytest.raises(APIStatusError) as raised:
-        run(client, postings(3))
-    assert raised.value.status_code == status
+@pytest.mark.parametrize(
+    "error",
+    [
+        status_error(AuthenticationError, 401, "invalid x-api-key"),
+        status_error(APIStatusError, 402, "payment required"),
+        status_error(RateLimitError, 429, "quota", {"error": {"code": "insufficient_quota", "message": "You exceeded your current quota"}}),
+        status_error(APIStatusError, 403, "forbidden"),
+    ],
+)
+def test_what_is_about_the_account_and_not_about_a_posting_is_raised_and_no_posting_is_set_aside(error: Exception) -> None:
+    with pytest.raises(type(error)):
+        run(Gateway(lambda names: error), postings(3))
 
 
 def test_an_account_with_no_credit_is_told_in_plain_words_and_what_to_do() -> None:
-    import httpx as http
-    from openai import APIStatusError
+    error = status_error(BadRequestError, 400, "credit", {"error": {"type": "invalid_request_error", "message": "Your credit balance is too low"}})
+    error.llm_provider = "anthropic"  # type: ignore[attr-defined]
+    words = explain(error)
+    assert words.startswith("Your Anthropic account has no credit or quota left. Add some at https://console.anthropic.com/settings/keys")
 
-    from aihawk.llm import explain
 
-    error = APIStatusError("Error code: 402", response=http.Response(402, request=http.Request("POST", "https://x.example")), body=None)
-    assert explain(error) == "Your OrcaRouter account has no credit yet. Add about $5 at orcarouter.ai, then press → to go on."
+def test_the_decision_model_has_a_default_and_is_settable_in_the_settings(tmp_path: Path) -> None:
+    assert load_config(tmp_path).decision_model == DEFAULT_DECISION_MODEL
+    (tmp_path / "aihawk.yaml").write_text("decision_model: ollama/qwen3:14b\n", encoding="utf-8")
+    assert load_config(tmp_path).decision_model == "ollama/qwen3:14b"

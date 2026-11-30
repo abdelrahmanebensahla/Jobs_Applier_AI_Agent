@@ -1,26 +1,77 @@
-"""The one model gateway, OrcaRouter: OpenAI's chat API, the cost of its calls and how a failed call is told."""
+"""The model layer: any provider through LiteLLM, called from this computer straight to the provider with the person's key.
+
+The rest of AIHawk speaks OpenAI's chat format (messages, tools, images, JSON-schema answers); LiteLLM turns it into each
+provider's own (Anthropic, Gemini, Mistral, Ollama, ...). No router or reseller sits between AIHawk and the provider.
+LiteLLM's errors are OpenAI's error classes, so a failed call is told the same way whichever provider made it.
+"""
 
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from openai import (
     APIConnectionError,
     APIStatusError,
     APITimeoutError,
-    AsyncOpenAI,
     AuthenticationError,
     BadRequestError,
     InternalServerError,
+    NotFoundError,
     RateLimitError,
 )
 
-from aihawk.config import DEFAULT_BASE_URL, KEY_ENV, KEY_URL, Config, ConfigError
+from aihawk.config import KEYLESS, Config, ConfigError, key_page, key_variable, provider_name, provider_of
 
-# The SDK's own default is ten minutes a try, and a model that hangs would hold a request that long.
+# A model that hangs would hold a request for ten minutes with the SDKs' own default.
 TIMEOUT = 180.0
+# LiteLLM asks again by itself after a 429 or a 5xx, honouring Retry-After.
+RETRIES = 3
+
+Complete = Callable[..., Awaitable[Any]]
+
+
+def _litellm_complete() -> Complete:
+    # Imported when first needed: LiteLLM takes a second or two to import, and a start with no key needs none of it.
+    import litellm
+
+    litellm.suppress_debug_info = True
+    litellm.telemetry = False
+    return litellm.acompletion
+
+
+class Gateway:
+    """The one way AIHawk calls a model. `complete` is LiteLLM's by default; a test gives its own."""
+
+    def __init__(
+        self, config: Config, complete: Complete | None = None, retries: int = RETRIES, timeout: float = TIMEOUT, key: str = ""
+    ) -> None:
+        self.config = config
+        # A key not yet kept, to try it: it stands in for the kept one on every call.
+        self.key = key
+        self._complete = complete
+        self.retries = retries
+        self.timeout = timeout
+
+    def options(self, model: str) -> dict[str, Any]:
+        """The key and the address for this model's provider, when AIHawk has them; LiteLLM reads the provider's own variable otherwise."""
+        provider = provider_of(model)
+        options: dict[str, Any] = {}
+        if provider not in KEYLESS and (key := self.key or self.config.api_key(provider)):
+            options["api_key"] = key
+        if base := self.config.api_base.get(provider):
+            options["api_base"] = base
+        return options
+
+    async def complete(self, **request: Any) -> Any:
+        """One chat completion in OpenAI's format, answered in OpenAI's shape whatever the provider."""
+        if self._complete is None:
+            self._complete = _litellm_complete()
+        return await self._complete(
+            **request, **self.options(request["model"]), timeout=self.timeout, num_retries=self.retries, drop_params=True
+        )
 
 
 # A spend's total and tokens at one moment: see Spend.mark.
@@ -28,64 +79,47 @@ Mark = tuple[float, dict[str, tuple[int, int]]]
 
 
 class Spend:
-    """What the model calls cost, in dollars: each call's tokens at the gateway's own price for its model, added up. The
-    tokens each model took in and gave out are counted too, every call, priced or not.
-
-    The prices come from the gateway's /models list, read once, and give each call's cost the moment it ends. The gateway also keeps
-    a record of what it charged for each request: `settle` reads it for the calls since the last settling and corrects the total,
-    because the list and the charge differ (on 2026-11-07 OrcaRouter charged twice its listed price for DeepSeek flash). A model
-    the list does not price is counted as a call of unknown cost until settled. The decision model's calls are not counted:
-    they go through another endpoint and cost under a cent a hundred.
-    """
+    """What the model calls cost, in dollars: each call's tokens at LiteLLM's price for its model, added up. The tokens each
+    model took in and gave out are counted too, every call, priced or not. A model LiteLLM does not price, such as one on this
+    computer, is counted as a call of unknown cost."""
 
     def __init__(self) -> None:
-        self.prices: dict[str, tuple[float, float, float]] = {}  # per token: prompt, completion, cached prompt
         self.total = 0.0
         self.unpriced = 0
-        self.loaded = False
-        self.pending: list[tuple[str, float]] = []  # the gateway's id of each call not yet settled, and its estimate
         # The tokens each model took in and gave out.
         self.tokens: dict[str, tuple[int, int]] = {}
 
-    async def load_prices(self, client: AsyncOpenAI) -> None:
-        """The price list, once. A gateway that does not give one leaves every call unpriced; nothing else stops."""
-        if self.loaded:
-            return
-        self.loaded = True
+    @staticmethod
+    def price(model: str, prompt: int, completion: int, cached: int = 0) -> float | None:
+        """What these tokens cost on this model, or None when LiteLLM has no price for it."""
         try:
-            listed = await client.get("/models", cast_to=dict)
-        except Exception:  # noqa: BLE001  The list is a convenience: a search or an application must not wait on it.
-            return
-        for model in (listed.get("data") or []) if isinstance(listed, dict) else []:
-            pricing = model.get("pricing") or {}
-            try:
-                self.prices[model["id"]] = (float(pricing["prompt"]), float(pricing["completion"]), float(pricing.get("input_cache_read") or pricing["prompt"]))
-            except (KeyError, TypeError, ValueError):
-                continue
+            import litellm
 
-    def note(self, model: str, usage: Any, request_id: str = "") -> float:
-        """One call's cost, estimated from its usage and added to the total; its gateway id kept for settling. Zero, and one more
-        unpriced call, when the price is unknown."""
+            entry = litellm.model_cost.get(model) or litellm.model_cost.get(model.split("/", 1)[-1])
+            if not entry or "input_cost_per_token" not in entry:
+                return None
+            fresh = float(entry["input_cost_per_token"])
+            cached_price = float(entry.get("cache_read_input_token_cost") or fresh)
+            return (prompt - cached) * fresh + cached * cached_price + completion * float(entry.get("output_cost_per_token") or 0.0)
+        except Exception:  # noqa: BLE001  A price is a convenience: nothing waits on it.
+            return None
+
+    def note(self, model: str, usage: Any) -> float:
+        """One call's cost, from its usage, added to the total. Zero, and one more unpriced call, when the price is unknown."""
         if usage is None:
-            # A client that says nothing about tokens: nothing to count or estimate, and nothing to call unpriced.
-            if request_id:
-                self.pending.append((request_id, 0.0))
             return 0.0
         prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
         completion = int(getattr(usage, "completion_tokens", 0) or 0)
         taken, given = self.tokens.get(model, (0, 0))
         self.tokens[model] = (taken + prompt, given + completion)
-        estimate = 0.0
-        if (price := self.prices.get(model)) is not None:
-            details = getattr(usage, "prompt_tokens_details", None)
-            cached = int(getattr(details, "cached_tokens", 0) or 0)
-            estimate = (prompt - cached) * price[0] + cached * price[2] + completion * price[1]
-            self.total += estimate
-        else:
+        details = getattr(usage, "prompt_tokens_details", None)
+        cached = int(getattr(details, "cached_tokens", 0) or 0)
+        cost = self.price(model, prompt, completion, cached)
+        if cost is None:
             self.unpriced += 1
-        if request_id:
-            self.pending.append((request_id, estimate))
-        return estimate
+            return 0.0
+        self.total += cost
+        return cost
 
     def mark(self) -> Mark:
         """Where the count stands now, to ask later what came after it."""
@@ -101,31 +135,10 @@ class Spend:
                 used[model] = (taken - taken_before, given - given_before)
         return self.total - total, used
 
-    async def settle(self, client: AsyncOpenAI) -> None:
-        """What the gateway says it charged for each call not yet settled, in place of the estimate. A record it does not have yet
-        stays an estimate: this is a correction, never a wait."""
-        pending, self.pending = self.pending, []
-        for request_id, estimate in pending:
-            charged: float | None
-            try:
-                record = await client.get(f"/generation?id={request_id}", cast_to=dict)
-                charged = float(record["data"]["total_cost"])
-            except Exception:  # noqa: BLE001  A missing record, a gateway without one, a slow one: the estimate stands.
-                charged = None
-            if charged is None:
-                continue
-            if estimate == 0.0 and self.unpriced:
-                self.unpriced -= 1
-            self.total += charged - estimate
 
-
-async def chat(client: AsyncOpenAI, **request: Any) -> tuple[Any, str]:
-    """One chat completion, and the gateway's id of the request when the client gives the headers; an empty id otherwise."""
-    raw = getattr(getattr(getattr(client, "chat", None), "completions", None), "with_raw_response", None)
-    if raw is None:
-        return await client.chat.completions.create(**request), ""
-    response = await raw.create(**request)
-    return response.parse(), str(response.headers.get("X-Orca-Request-Id", "") or "")
+async def chat(client: Gateway, **request: Any) -> Any:
+    """One chat completion through the gateway."""
+    return await client.complete(**request)
 
 
 SPEND = Spend()
@@ -141,37 +154,41 @@ def money(cost: float) -> str:
 
 
 def refused(error: BaseException) -> bool:
-    """Whether OrcaRouter refused the key: the one failure that the person must fix before anything can work."""
+    """Whether the provider refused the key: the one failure that the person must fix before anything can work."""
     return isinstance(error, AuthenticationError)
 
 
 def not_answering(error: BaseException) -> bool:
     """Whether the service failed to answer, not that it answered no: no connection, too slow, too busy, or broken on its side.
-    The same request can work a moment later, so the postings in it are asked about again, not set aside."""
-    if isinstance(error, APIConnectionError | RateLimitError):
+    The same request can work a moment later, so the postings in it are asked about again, not set aside. A 429 that says the
+    account's quota is used up is not this: waiting does not mend it."""
+    if isinstance(error, RateLimitError):
+        return cause(error) != "no_credit"
+    if isinstance(error, APIConnectionError):
         return True
     return isinstance(error, APIStatusError) and (error.status_code == 408 or error.status_code >= 500)
 
 
 def account_problem(error: BaseException) -> bool:
-    """Whether the service refused for what is about the account and not about one posting: no credit left (402), no right to
-    ask (403), or nothing there to ask (404). Asking again changes nothing, and nothing is set aside for it."""
-    return isinstance(error, APIStatusError) and error.status_code in (402, 403, 404)
+    """Whether the provider refused for what is about the account and not about one posting: no credit left, no right to ask,
+    or a model it does not have. Asking again changes nothing, and nothing is set aside for it."""
+    return cause(error) != ""
 
 
 def no_credit(error: BaseException) -> bool:
-    """Whether the account has no credit: the service answers 402."""
-    return isinstance(error, APIStatusError) and error.status_code == 402
+    """Whether the account has no credit or quota left."""
+    return cause(error) == "no_credit"
 
 
-# The end of an OrcaRouter message, which names the request for its support and tells a person nothing.
-REQUEST_ID = re.compile(r"\s*\(request id: [^)]*\)\s*$")
 # A key can be in a message the service sends back; it never reaches the screen.
-KEY_SHAPE = re.compile(r"sk-[A-Za-z0-9_\-]{6,}")
+KEY_SHAPE = re.compile(r"(?:sk|AIza|gsk|xai)[-_A-Za-z0-9]{6,}")
 # How much of an unexplained refusal a person is shown.
 REFUSAL_WORDS = 120
-# A code the service sends is sent on to the makers only when it looks like one.
+# A code the service sends is sent on only when it looks like one.
 CODE_SHAPE = re.compile(r"[A-Za-z0-9_.\-]{1,60}")
+# What providers say when the account has no money or quota left: OpenAI's 429 insufficient_quota, Anthropic's 400 "credit
+# balance is too low", and plain 402s.
+NO_CREDIT_WORDS = re.compile(r"insufficient_quota|credit balance|exceeded your current quota|billing|payment required|insufficient (?:funds|balance)", re.IGNORECASE)
 
 
 def reply(error: BaseException) -> tuple[str, str]:
@@ -181,41 +198,32 @@ def reply(error: BaseException) -> tuple[str, str]:
     if isinstance(body, dict) and isinstance(body.get("error"), dict):
         body = body["error"]
     given = body if isinstance(body, dict) else {}
-    code = given.get("code")
+    code = given.get("code") or given.get("type")
     message = given.get("message")
-    own = str(getattr(error, "message", "") or "")
+    own = str(getattr(error, "message", "") or error)
     return (str(code) if code is not None else ""), (message if isinstance(message, str) else own)
 
 
 # What `cause` names: every reason that is about the account or the key, so the same for the next request too.
-ACCOUNT_CAUSES = frozenset({"no_credit", "free_calls_used", "key_limit", "spend_limit", "budget", "model_not_allowed", "refused_other"})
+ACCOUNT_CAUSES = frozenset({"no_credit", "no_access", "no_model"})
 
 
 def cause(error: BaseException) -> str:
-    """Why the service refused for the account, as a short name; empty when the error is not about the account. 402 is no
-    credit, or the free calls of the model used up; 403 has several causes that topping up does not mend, each told apart by
-    the code OrcaRouter gives or, for some, only by its message."""
+    """Why the provider refused for the account, as a short name; empty when the error is not about the account."""
     if not isinstance(error, APIStatusError):
         return ""
     code, message = reply(error)
-    if error.status_code == 402:
-        return "free_calls_used" if code == "free_quota_exhausted" else "no_credit"
-    if error.status_code != 403:
-        return ""
-    if code == "pre_consume_token_quota_failed" or "token quota is not enough" in message:
-        return "key_limit"
-    if "token cycle spend limit reached" in message:
-        return "spend_limit"
-    if code == "budget_exceeded":
-        return "budget"
-    if "has no access to model" in message:
-        return "model_not_allowed"
-    return "refused_other"
+    if error.status_code == 402 or NO_CREDIT_WORDS.search(f"{code} {message}"):
+        return "no_credit"
+    if error.status_code == 403 or isinstance(error, AuthenticationError) and error.status_code == 403:
+        return "no_access"
+    if isinstance(error, NotFoundError) or error.status_code == 404:
+        return "no_model"
+    return ""
 
 
 def error_name(error: BaseException) -> str:
-    """An error as the makers are told of it: its class, then the status and the service's code when it has them, such as
-    "APIStatusError 402 insufficient_user_quota". The class alone does not say which 4xx it was."""
+    """An error as it is logged: its class, then the status and the service's code when it has them."""
     name = type(error).__name__
     if not isinstance(error, APIStatusError):
         return name
@@ -224,73 +232,72 @@ def error_name(error: BaseException) -> str:
 
 
 def refusal_in_words(error: BaseException) -> str:
-    """OrcaRouter's own message for a refusal nothing above explains, without its request id, cut to a few words."""
+    """The provider's own message for a refusal, without keys, cut to a few words."""
     _, message = reply(error)
-    message = KEY_SHAPE.sub("sk-…", REQUEST_ID.sub("", message)).strip()
+    message = KEY_SHAPE.sub("sk-…", message).strip()
     if message.startswith("Error code:"):
-        # The error's own text, not the service's: it says nothing a person can use.
         return ""
     return message if len(message) <= REFUSAL_WORDS else message[: REFUSAL_WORDS - 1].rstrip() + "…"
 
 
 def known(error: BaseException) -> bool:
     """Whether `explain` has words for this kind of error. One it has none for is unexpected, and goes to the error log."""
-    return isinstance(error, APIConnectionError | RateLimitError | InternalServerError | BadRequestError) or account_problem(error)
+    return isinstance(error, APIConnectionError | RateLimitError | InternalServerError | BadRequestError | AuthenticationError) or account_problem(error)
 
 
 def explain(error: Exception, step: str = "press → to go on.") -> str:
     """What a failed model call says in plain words and what to do about it; `step` is what to press once the account is mended,
-    for the place the call failed in. The error's own text stays out, but for a refusal nothing explains: the key can be in it."""
+    for the place the call failed in. The error's own text stays out but for a refusal nothing else explains, with keys masked."""
+    provider = str(getattr(error, "llm_provider", "") or "")
+    name = provider_name(provider) if provider else ""
+    who = name or "Your AI provider"
+    page = key_page(provider)
+    where = f" at {page}" if page else ""
     why = cause(error)
+    if isinstance(error, AuthenticationError) and why != "no_access":
+        variable = f" ({key_variable(provider)})" if provider else ""
+        return f"{who} refused the API key{variable}. Check it{where}, then {step}"
     if why == "no_credit":
-        return f"Your OrcaRouter account has no credit yet. Add about $5 at orcarouter.ai, then {step}"
-    if why == "free_calls_used":
-        return f"The free calls for today are used up. Add credit at orcarouter.ai, then {step}"
-    after = f" Then {step}"
-    if why == "key_limit":
-        return f"This key's own limit is used up. Raise it, or make a new key, at orcarouter.ai.{after}"
-    if why == "spend_limit":
-        return f"This key reached its spending limit for now. Raise it at orcarouter.ai, or wait until it resets.{after}"
-    if why == "budget":
-        return f"Your OrcaRouter budget for this month is used up.{after}"
-    if why == "model_not_allowed":
-        return f"This key is not allowed to use the models AIHawk needs. Make a key with no model restriction at orcarouter.ai.{after}"
-    if why == "refused_other":
+        return f"Your {name or 'AI provider'} account has no credit or quota left. Add some{where}, then {step}"
+    if why == "no_access":
         said = refusal_in_words(error)
-        return f"OrcaRouter refused this key for the request{': ' + said.rstrip('.') if said else ''}.{after}"
-    if account_problem(error):
-        return f"The AI service refused the request. Check your OrcaRouter account at orcarouter.ai, then {step}"
+        return f"{who} refused this key for the request{': ' + said.rstrip('.') if said else ''}. Then {step}"
+    if why == "no_model":
+        return f"{who} does not know this model. Check the model names in aihawk.yaml, then {step}"
     if isinstance(error, APITimeoutError):
         return "The AI service did not answer in time. Try again in a moment."
     if isinstance(error, APIConnectionError):
-        return "Cannot reach the AI service. Check your internet connection."
+        return "Cannot reach the AI service. Check your internet connection, or that your local model server is running."
     if isinstance(error, RateLimitError):
         return "The AI service is busy. Wait a minute."
     if isinstance(error, InternalServerError):
         return "The AI service has a problem on its side. Try again in a few minutes."
     if isinstance(error, BadRequestError):
-        return "The AI service did not accept the request."
+        said = refusal_in_words(error)
+        return f"The AI service did not accept the request{': ' + said.rstrip('.') if said else ''}."
     return "Something went wrong. Try again in a moment."
 
 
-def make_client(config: Config) -> AsyncOpenAI:
-    key = config.api_key()
-    if not key:
-        raise ConfigError(f"no model key: set {KEY_ENV} (create one at {KEY_URL})")
-    # The SDK retries 429s and 5xx itself and honours Retry-After, which is all OrcaRouter sends about its limits.
-    return AsyncOpenAI(base_url=DEFAULT_BASE_URL, api_key=key, max_retries=5, timeout=TIMEOUT)
+def make_client(config: Config) -> Gateway:
+    if provider := config.missing_key():
+        raise ConfigError(f"no API key for {provider}: set {key_variable(provider)}" + (f" (create one at {key_page(provider)})" if key_page(provider) else ""))
+    return Gateway(config)
 
 
-async def structured(client: AsyncOpenAI, model: str, system: str, user: str, name: str, schema: dict[str, Any]) -> dict[str, Any]:
-    """One answer that follows `schema`. A reply that is not that JSON raises: nothing is guessed from it."""
-    response, request_id = await chat(
+async def structured(client: Gateway, model: str, system: str, user: str, name: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """One answer that follows `schema`. A reply that is not that JSON raises: nothing is guessed from it. A model that wraps the
+    JSON in a code fence, as some local ones do, is read without it."""
+    response = await chat(
         client,
         model=model,
         messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
         response_format={"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}},
     )
-    SPEND.note(model, getattr(response, "usage", None), request_id)
+    SPEND.note(model, getattr(response, "usage", None))
     content = response.choices[0].message.content
     if not content:
         raise ValueError(f"the model gave no {name}")
+    content = content.strip()
+    if content.startswith("```"):
+        content = content.strip("`").removeprefix("json").strip()
     return json.loads(content)

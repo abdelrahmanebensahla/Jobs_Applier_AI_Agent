@@ -1,5 +1,5 @@
-"""Jev's round: the next postings the search ranked best, each scored by how sure Jev is that the job is in line, and the
-ones it gave no answer for set aside."""
+"""A scoring round: the next postings the search ranked best, each scored by how sure the decision model is that the job is in
+line, and the ones it gave no answer for set aside."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
-from openai import AsyncOpenAI
+from openai import BadRequestError
 
 from aihawk import scoring as scoring_module
 from aihawk import session as session_module
@@ -63,10 +63,10 @@ def test_a_round_reads_the_best_titles_one_full_request_and_scores_every_one(tmp
     assert read(session) == 20
     assert set(scored(session)) == ids(range(10, 30))
     assert {item.job.id for item in session.store.with_status("new")} == ids(range(10))
-    assert WIDE == 200
+    assert WIDE == 100
 
 
-def test_the_score_is_jevs_certainty_from_1_to_5(tmp_path: Path, values: dict[str, float | None]) -> None:
+def test_the_score_is_the_models_certainty_from_1_to_5(tmp_path: Path, values: dict[str, float | None]) -> None:
     values.update({"p000": 1.0, "p001": 0.0, "p002": 0.85})
     session = session_with(tmp_path, 3)
     read(session)
@@ -74,7 +74,7 @@ def test_the_score_is_jevs_certainty_from_1_to_5(tmp_path: Path, values: dict[st
     assert [item.job.id for item in session.store.all()] == ["p000", "p002", "p001"]
 
 
-def test_a_posting_jev_gave_no_answer_for_is_set_aside_and_said_once(tmp_path: Path, values: dict[str, float | None]) -> None:
+def test_a_posting_the_model_gave_no_answer_for_is_set_aside_and_said_once(tmp_path: Path, values: dict[str, float | None]) -> None:
     values.update({"p001": None})
     session = session_with(tmp_path, 3)
     said: list[str] = []
@@ -86,20 +86,23 @@ def test_a_posting_jev_gave_no_answer_for_is_set_aside_and_said_once(tmp_path: P
 
 
 def test_a_failed_request_is_said_with_its_reason_and_the_others_are_scored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def scripted_endpoint(request: httpx.Request) -> httpx.Response:
-        if b"Engineer 7 at" in request.content:
-            return httpx.Response(400, json={"error": {"message": "maximum context length exceeded", "code": "context_length_exceeded"}})
-        body = json.loads(request.content)
-        return httpx.Response(200, json={"answers": {name: {"type": "noul", "noul": 0.75} for name in body["questions"]}})
+    async def complete(**request: Any) -> Any:
+        prompt = request["messages"][1]["content"]
+        if "Engineer 7 at" in prompt:
+            raise BadRequestError("too big", response=httpx.Response(400, request=httpx.Request("POST", "https://provider.test")),
+                                  body={"error": {"message": "maximum context length exceeded", "code": "context_length_exceeded"}})
+        names = [name for name in (f"p{index:02d}" for index in range(20)) if f'<posting id="{name}">' in prompt]
+        content = json.dumps({"verdicts": [{"id": name, "yes": 75} for name in names]})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))], usage=None)
 
     # The real verdict, over a scripted endpoint: a posting too large to read alone is one failed verdict, not a crash.
     monkeypatch.setattr(session_module, "fits", scoring_module.fits)
     session = session_with(tmp_path, 20)
-    session._client = AsyncOpenAI(base_url="https://api.orcarouter.ai/v1", api_key="sk-test", max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(scripted_endpoint)))
+    session._client = SimpleNamespace(complete=complete)  # type: ignore[assignment]
     said: list[str] = []
     assert asyncio.run(session.read(said.append)) == 19
     assert scored(session)["p008"] == 4.0 and "p007" not in scored(session)
-    assert len(said) == 1 and said[0] == "1 of 20 jobs could not be read. The AI service did not accept the request."
+    assert len(said) == 1 and said[0] == "1 of 20 jobs could not be read. The AI service did not accept the request: maximum context length exceeded."
 
 
 def test_the_jobs_an_older_store_left_waiting_with_no_score_are_read_again(tmp_path: Path) -> None:
@@ -117,7 +120,7 @@ def test_the_jobs_an_older_store_left_waiting_with_no_score_are_read_again(tmp_p
     assert [item.job.id for item in store.with_status("scored")] == ["done"]
 
 
-def test_with_no_postings_left_jev_reads_nothing(tmp_path: Path) -> None:
+def test_with_no_postings_left_nothing_is_read(tmp_path: Path) -> None:
     session = session_with(tmp_path, 0)
     assert read(session) == 0
 

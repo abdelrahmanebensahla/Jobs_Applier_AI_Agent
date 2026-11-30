@@ -10,20 +10,48 @@ from typing import Any
 import yaml
 
 CONFIG_FILE = "aihawk.yaml"
-KEY_FILE = "key"
-DEFAULT_BASE_URL = "https://api.orcarouter.ai/v1"
-# The variable that holds the model key, unless the settings name another. The browser is given no variable that holds a key.
-KEY_ENV = "ORCAROUTER_API_KEY"
-# Where a person gets a key. A referral link, as the README says: AIHawk gets a share of what is spent through it.
-KEY_URL = "https://www.orcarouter.ai/ref/ref_accd17afb78fc95ac4d7"
-# Fills the forms and reads their screenshots. Chosen over z-ai/glm-5.3-flash, which was slower and dearer on the same forms.
-DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash"
-# For the plan and the other short calls of a search. deepseek-v4.1-flash did not keep the plan's nested schema, and
-# z-ai/glm-5.3-flash was too slow for a search.
-DEFAULT_QUICK_MODEL = "google/gemini-3.5-flash"
-# Answers, for each posting, whether it is in line with the candidate, and how sure it is: that is the posting's score.
-DEFAULT_DECISION_MODEL = "typesafe/jev-1.14"
-# The Hugging Face dataset the pipeline publishes to. It was GitHub's releases until 2026-11-08: see pipeline/publish.py.
+# The keys a person typed in, one per provider, readable by its owner alone. A key in the provider's own variable wins.
+KEYS_FILE = "keys.yaml"
+
+# A model is named as LiteLLM names it, "provider/model": anthropic/claude-sonnet-5-5, openai/gpt-5-mini,
+# gemini/gemini-3.5-flash, ollama/qwen3:14b. Each call goes from this computer straight to that provider with the person's key.
+# Fills the forms and reads their screenshots: it needs tool calls and pictures.
+DEFAULT_MODEL = "anthropic/claude-sonnet-5-5"
+# For the plan and the other short calls of a search.
+DEFAULT_QUICK_MODEL = "anthropic/claude-haiku-5-5"
+# Scores each posting against the CV.
+DEFAULT_DECISION_MODEL = "anthropic/claude-haiku-5-5"
+
+# The variable each provider's key is read from, when it is not PROVIDER_API_KEY.
+KEY_VARIABLES = {
+    "gemini": "GEMINI_API_KEY",
+    "together_ai": "TOGETHERAI_API_KEY",
+    "fireworks_ai": "FIREWORKS_AI_API_KEY",
+    "azure": "AZURE_API_KEY",
+}
+# Where a person makes a key for each provider; one not here is told to look on its own site.
+KEY_PAGES = {
+    "anthropic": "https://console.anthropic.com/settings/keys",
+    "openai": "https://platform.openai.com/api-keys",
+    "gemini": "https://aistudio.google.com/apikey",
+    "mistral": "https://console.mistral.ai/api-keys",
+    "groq": "https://console.groq.com/keys",
+    "deepseek": "https://platform.deepseek.com/api_keys",
+    "xai": "https://console.x.ai",
+}
+# How each provider is named on the screen; one not here is named as LiteLLM names it.
+PROVIDER_NAMES = {
+    "anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Gemini", "vertex_ai": "Vertex AI", "mistral": "Mistral",
+    "groq": "Groq", "deepseek": "DeepSeek", "xai": "xAI", "ollama": "Ollama", "ollama_chat": "Ollama", "azure": "Azure OpenAI",
+    "bedrock": "Bedrock", "together_ai": "Together AI", "fireworks_ai": "Fireworks AI", "lm_studio": "LM Studio",
+}  # fmt: skip
+# Providers that take no key of AIHawk's: a model on this computer or this network, or a cloud's own sign-in.
+KEYLESS = frozenset({"ollama", "ollama_chat", "lm_studio", "hosted_vllm", "llamafile", "bedrock", "vertex_ai", "sagemaker"})
+# The defaults of the versions built on a model router, which a settings file may still name: they mean the defaults now.
+OLD_DEFAULTS = frozenset({"deepseek/deepseek-v4.1-flash", "google/gemini-3.5-flash", "typesafe/jev-1.14"})
+# Services that resell other providers' models through one key. AIHawk talks to providers directly, so these are refused.
+ROUTERS = ("openrouter", "orcarouter")
+
 # Set in the environment, an application is a trial: the form is filled and the send control named, and nothing is sent, nor
 # counted. Read in one place, so what is sent and what is counted can never disagree about it.
 DRY_RUN_ENV = "AIHAWK_DRY_RUN"
@@ -95,6 +123,8 @@ class Config:
     quick_model: str = DEFAULT_QUICK_MODEL
     decision_model: str = DEFAULT_DECISION_MODEL
     filters: Filters = field(default_factory=Filters)
+    # A provider's address, for a model served somewhere other than its default: {"ollama": "http://192.168.1.20:11434"}.
+    api_base: dict[str, str] = field(default_factory=dict)
 
     @property
     def cv(self) -> Path:
@@ -115,27 +145,105 @@ class Config:
 
     @property
     def key_file(self) -> Path:
-        return self.workspace / KEY_FILE
+        return self.workspace / KEYS_FILE
 
     @property
     def browser_profile(self) -> Path:
         """The one Firefox profile for everything the browser does: the person's sign-ins and the applications."""
         return self.workspace / "browser-profile"
 
-    def api_key(self) -> str:
-        """The model's key: from the environment, or the one the person typed in."""
-        from_environment = os.environ.get(KEY_ENV, "").strip()
+    @property
+    def models(self) -> tuple[str, ...]:
+        """Every model AIHawk calls, the forms model first."""
+        return tuple(dict.fromkeys((self.model, self.quick_model, self.decision_model)))
+
+    @property
+    def provider(self) -> str:
+        """The forms model's provider: the one a key is asked for first."""
+        return provider_of(self.model)
+
+    def _typed_keys(self) -> dict[str, str]:
+        if not self.key_file.is_file():
+            return {}
+        try:
+            keys = yaml.safe_load(self.key_file.read_text(encoding="utf-8-sig")) or {}
+        except yaml.YAMLError:
+            return {}
+        return {str(name): str(value).strip() for name, value in keys.items() if value} if isinstance(keys, dict) else {}
+
+    def api_key(self, provider: str | None = None) -> str:
+        """A provider's key, the forms model's by default: from its own variable, or the one the person typed in."""
+        provider = provider or self.provider
+        from_environment = os.environ.get(key_variable(provider), "").strip()
         if from_environment:
             return from_environment
-        return self.key_file.read_text(encoding="utf-8-sig").strip() if self.key_file.is_file() else ""
+        return self._typed_keys().get(provider, "")
 
-    def key_from_environment(self) -> bool:
-        return bool(os.environ.get(KEY_ENV, "").strip())
+    def all_keys(self) -> list[str]:
+        """Every key AIHawk knows, to mask them in its logs."""
+        return [key for key in (self.api_key(provider_of(model)) for model in self.models) if key]
 
-    def save_key(self, key: str) -> None:
+    def key_from_environment(self, provider: str | None = None) -> bool:
+        return bool(os.environ.get(key_variable(provider or self.provider), "").strip())
+
+    def missing_key(self) -> str:
+        """The first provider of the models in use that needs a key and has none; empty when every one is covered."""
+        for model in self.models:
+            provider = provider_of(model)
+            if provider not in KEYLESS and not self.api_key(provider):
+                return provider
+        return ""
+
+    def save_key(self, key: str, provider: str | None = None) -> None:
         self.workspace.mkdir(parents=True, exist_ok=True)
+        keys = self._typed_keys()
+        keys[provider or self.provider] = key.strip()
         self.key_file.touch(mode=0o600, exist_ok=True)
-        self.key_file.write_text(key.strip(), encoding="utf-8")
+        self.key_file.write_text(yaml.safe_dump(keys, sort_keys=True), encoding="utf-8")
+
+    def forget_key(self, provider: str | None = None) -> None:
+        keys = self._typed_keys()
+        if keys.pop(provider or self.provider, None) is not None:
+            self.key_file.write_text(yaml.safe_dump(keys, sort_keys=True), encoding="utf-8")
+
+
+def provider_of(model: str) -> str:
+    """The provider a model name starts with; a bare name is OpenAI's, as LiteLLM reads it."""
+    return model.split("/", 1)[0].strip().lower() if "/" in model else "openai"
+
+
+def key_variable(provider: str) -> str:
+    """The environment variable a provider's key is read from, as LiteLLM reads it."""
+    return KEY_VARIABLES.get(provider, f"{provider.upper()}_API_KEY")
+
+
+def provider_name(provider: str) -> str:
+    return PROVIDER_NAMES.get(provider, provider)
+
+
+def key_page(provider: str) -> str:
+    return KEY_PAGES.get(provider, "")
+
+
+def _model(value: object, default: str, name: str) -> str:
+    model = str(value or default).strip()
+    if model in OLD_DEFAULTS:
+        return default
+    if any(router in model.lower() for router in ROUTERS):
+        raise ConfigError(f"{name}: {model} goes through a model router. Name the provider directly, such as anthropic/..., openai/... or ollama/...")
+    return model
+
+
+def _bases(value: object) -> dict[str, str]:
+    if value in (None, ""):
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError("api_base must be a mapping of provider to address, such as {ollama: http://localhost:11434}")
+    bases = {str(name).lower(): str(address).strip() for name, address in value.items() if address}
+    for address in bases.values():
+        if any(router in address.lower() for router in ROUTERS):
+            raise ConfigError(f"api_base: {address} is a model router. Point it at the provider itself.")
+    return bases
 
 
 def dry_run() -> bool:
@@ -251,9 +359,10 @@ def load_config(workspace: Path) -> Config:
         goals=str(raw.get("goals") or ""),
         database=DEFAULT_DATABASE if str(raw.get("database") or OLD_DATABASE) == OLD_DATABASE else str(raw["database"]),
         max_age_days=_days(raw.get("max_age_days", DEFAULT_MAX_AGE_DAYS), "max_age_days"),
-        model=str(raw.get("model") or DEFAULT_MODEL),
-        quick_model=str(raw.get("quick_model") or DEFAULT_QUICK_MODEL),
-        decision_model=str(raw.get("decision_model") or DEFAULT_DECISION_MODEL),
+        model=_model(raw.get("model"), DEFAULT_MODEL, "model"),
+        quick_model=_model(raw.get("quick_model"), DEFAULT_QUICK_MODEL, "quick_model"),
+        decision_model=_model(raw.get("decision_model"), DEFAULT_DECISION_MODEL, "decision_model"),
+        api_base=_bases(raw.get("api_base")),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),

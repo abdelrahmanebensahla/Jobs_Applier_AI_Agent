@@ -15,9 +15,9 @@ pip install -e ".[dev]"
 aihawk --help
 ```
 
-The install pulls in `invisible-playwright-mcp` at its newest release from PyPI. It is not pinned, on purpose: the CI runs every day to show when a new release stops working with AIHawk.
+The install pins `invisible-playwright-mcp` and `litellm` to exact versions: both run with access to your CV, your keys and your browser profile, so a new release is taken on purpose, after the tests pass with it.
 
-Running `aihawk` for real needs an OrcaRouter key and makes model calls. The tests need neither: they use scripted fakes (`tests/fakes.py`) and make no network calls to a model.
+Running `aihawk` for real needs a key for the AI provider in your settings (or a local model) and makes model calls. The tests need neither: they use scripted fakes (`tests/fakes.py`) and make no network calls to a model.
 
 AIHawk keeps its files in `~/.aihawk` (on Windows, `%USERPROFILE%\.aihawk`).
 
