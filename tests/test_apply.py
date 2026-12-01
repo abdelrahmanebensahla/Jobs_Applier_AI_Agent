@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -1301,3 +1302,25 @@ def test_the_choice_reaches_the_form_from_apply_to_job(tmp_path: Path, monkeypat
     monkeypatch.setattr(apply_module, "browser_blockers", lambda *_: [])
     asyncio.run(apply_to_job(None, "deepseek/deepseek-chat", JOB, "cv", "", tmp_path / "cv.pdf", tmp_path, tmp_path, pictures=False))  # type: ignore[arg-type]
     assert seen == [False]
+
+
+def test_every_application_says_where_its_time_went(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(DRY_RUN_ENV, raising=False)
+    monkeypatch.delenv(apply_module.TRACE_ENV, raising=False)
+    browser = ScriptedBrowser({"#send": SUBMIT}, page={"url": "https://u/apply", "text": "the form"})
+    asyncio.run(run_on_page(browser, [], ScriptedModel(ready()), "m", JOB, "cv", "email: a@b.c", Path("cv.pdf"), tmp_path / "proofs" / "shot.png"))  # type: ignore[arg-type]
+    lines = (tmp_path / "trace.log").read_text(encoding="utf-8").splitlines()
+    # Without tracing, only the job, how it ended and the time: no step of the form.
+    assert all(line.split("] ", 1)[1].startswith("==") for line in lines)
+    timing = next(line for line in lines if "== timing:" in line)
+    assert "model " in timing and "turns" in timing and "browser " in timing and "loop check" in timing
+
+
+def test_with_tracing_each_turn_and_call_has_its_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(DRY_RUN_ENV, "1")
+    browser = ScriptedBrowser({"#send": SUBMIT}, page={"url": "https://u/apply", "text": "the form"})
+    asyncio.run(run_on_page(browser, [], ScriptedModel(ready()), "m", JOB, "cv", "email: a@b.c", Path("cv.pdf"), tmp_path / "proofs" / "shot.png"))  # type: ignore[arg-type]
+    trace = (tmp_path / "trace.log").read_text(encoding="utf-8")
+    assert re.search(r"   model \d+\.\ds, [\d,]+ tokens in, [\d,]+ out, \d+ call\(s\)", trace)
+    assert re.search(r"<- \d+\.\ds ", trace)
+    assert "== timing:" in trace

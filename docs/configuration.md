@@ -8,6 +8,8 @@ Loading a resume rewrites this file, and the rewrite drops the comments you put 
 
 With the environment variable `AIHAWK_DRY_RUN` set to anything, an application stops once the form is filled and the send control is found: the job is recorded as blocked, with a screenshot, and nothing reaches the employer. Every step the model took on the page is written to `data/trace.log`, with the account password hidden; `AIHAWK_TRACE` set alone writes that file for real applications too. For trying a site or a plugin with a test CV.
 
+Every application, traced or not, adds its job, how it ended and a `== timing:` line to `data/trace.log`: the time in all, the model's share (turns, seconds a turn, tool calls, tokens), the browser's share by tool (`browser_type` is the typing) and the loop check. Traced, each model turn and each browser call has its own time too. The model is told to fill a whole page in one reply, so tool calls per turn well above one is the sign it does.
+
 ## The models and their keys
 
 Each model is named `provider/model`, as [LiteLLM](https://docs.litellm.ai/docs/providers) names it: `anthropic/claude-sonnet-5-5`, `openai/gpt-5-mini`, `gemini/gemini-3.5-flash`, `mistral/mistral-large-latest`, `ollama/qwen3:14b`. AIHawk calls that provider directly from this computer. Routers and resellers (OpenRouter, OrcaRouter) are refused.
