@@ -14,6 +14,14 @@ Each model is named `provider/model`, as [LiteLLM](https://docs.litellm.ai/docs/
 
 A provider's key is read from its own variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, ...). Without one, AIHawk asks for it at the start, checks it with one tiny request, and keeps it in `keys.yaml` in the AIHawk folder, one line per provider, readable by you alone. The three models can come from different providers: each one's key is asked for. Ollama, LM Studio and vLLM need no key; Bedrock and Vertex AI use your cloud's own sign-in.
 
+## A resume tailored to one job
+
+Press `t` on a job. The forms model rewrites your resume for that posting: it may reorder, leave out and rephrase what your CV says, in the posting's words where your CV says the same thing, and nothing else. Each draft is then checked against your CV: a skill, a number, a tool or product name, a missing keyword the posting asked for, a changed job title, company, date or school, or a changed contact detail that your CV does not state refuses the draft, and the next one is told why. A draft that passes is scored again by the decision model; the drafts stop when the fit is 85% sure, stops rising, or after three. If no draft passes, your own CV goes with the job.
+
+The PDF is typeset by [tectonic](https://tectonic-typesetting.github.io/en-US/install.html), which you install once; its first PDF fetches the LaTeX packages it needs. It is kept in `data/cvs/tailored/`, and it is the CV attached to that job's application. `i` shows its fit and where it is. Every resume made is kept in the `resume_variants` table of `data/jobs.db`.
+
+The template is a plain one-column page. To use your own, put a `resume.tex` beside `aihawk.yaml`: `\VAR{name}` prints a value, `%% for job in experience` and `\BLOCK{if ...}` are the logic, `%#` starts a comment. The values are `name`, `headline`, `contact_line`, `contact` (`email`, `phone`, `location`, `links`), `summary`, `skills`, `experience` (`title`, `company`, `location`, `dates`, `bullets`), `projects` (`name`, `bullets`), `education` (`degree`, `school`, `dates`, `details`) and `other` (`heading`, `items`, read as `part['items']`). Every value is escaped for LaTeX, so no text from a resume or a model can run a LaTeX command.
+
 ## What it costs
 
 AIHawk counts the tokens of every model call and prices them with LiteLLM's price list. The details of each application, on `s`, say what it cost. A model LiteLLM does not price, such as a local one, is counted as a call of unknown cost.

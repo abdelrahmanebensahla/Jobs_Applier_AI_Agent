@@ -20,7 +20,8 @@ from textual.widgets import DataTable, Footer, Input, RichLog, Static
 
 from aihawk.apply import why_not_sent
 from aihawk.llm import money
-from aihawk.store import SENT_MARKS, SUBMITTED, Fit, Sent, Stored, sent_word
+from aihawk.scoring import score as score_of
+from aihawk.store import SENT_MARKS, SUBMITTED, Fit, Sent, Stored, Variant, sent_word
 
 
 class Said(RichLog):
@@ -325,6 +326,23 @@ def fit_words(score: float | None, fit: Fit) -> str:
     return "\n".join(lines)
 
 
+def tailored_words(variant: Variant) -> str:
+    """What the resume tailored for the job came to, and where it is."""
+    if variant.base:
+        return f"Tailored resume: no draft kept to your CV's facts, so your own CV goes with this job. {len(variant.refused)} claims refused."
+    fit = f", fit {score_of(variant.fit.certainty):.1f} of 5" if variant.fit else ""
+    return f"Tailored resume{fit}, sent with this job: {variant.pdf}"
+
+
+def tailored_line(company: str, before: float | None, variant: Variant) -> str:
+    """One line for the log when a resume is tailored: the fit before and after, and that it goes with the job."""
+    if variant.base:
+        return f"{company}: no draft kept to your CV's facts, so your own CV goes with it. Press i to see why."
+    after = f"{score_of(variant.fit.certainty):.1f}" if variant.fit else "not scored"
+    was = f"{before:.1f} → " if before is not None else ""
+    return f"{company}: resume tailored, fit {was}{after}. It goes with this application. Press i to see it."
+
+
 class JobDetails(ModalScreen[None]):
     """The job as its posting says it: the role, the company, where, and the posting's text. Nothing else."""
 
@@ -334,10 +352,11 @@ class JobDetails(ModalScreen[None]):
         Binding("o", "open_link", "Open the posting"),
     ]
 
-    def __init__(self, item: Stored, fit: Fit | None = None) -> None:
+    def __init__(self, item: Stored, fit: Fit | None = None, variant: Variant | None = None) -> None:
         super().__init__()
         self.item = item
         self.fit = fit
+        self.variant = variant
 
     def compose(self) -> ComposeResult:
         job = self.item.job
@@ -346,6 +365,8 @@ class JobDetails(ModalScreen[None]):
             yield Static(Text(" · ".join(part for part in (job.company, job.location) if part)), classes="hint")
             if self.fit is not None:
                 yield Static(Text(fit_words(self.item.score, self.fit)), id="fit", classes="hint")
+            if self.variant is not None:
+                yield Static(Text(tailored_words(self.variant)), id="tailored", classes="hint")
             with VerticalScroll(id="text"):
                 yield Static(Text(readable(job.description) or "This posting has no description. You can still apply: the form is filled from your resume."))
             yield Footer()
