@@ -923,7 +923,7 @@ def test_two_applications_in_a_row_are_not_blocked_by_the_lock_the_first_ones_br
     reached = []
 
     @asynccontextmanager
-    async def server(upload_dir: Path, home: Path) -> AsyncIterator[Any]:
+    async def server(upload_dir: Path, home: Path, *rest: Any) -> AsyncIterator[Any]:
         reached.append(1)
         raise RuntimeError("the server was reached")
         yield

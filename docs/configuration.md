@@ -37,6 +37,10 @@ The PDF is typeset by [tectonic](https://tectonic-typesetting.github.io/en-US/in
 
 The template is a plain one-column page. To use your own, put a `resume.tex` beside `aihawk.yaml`: `\VAR{name}` prints a value, `%% for job in experience` and `\BLOCK{if ...}` are the logic, `%#` starts a comment. The values are `name`, `headline`, `contact_line`, `contact` (`email`, `phone`, `location`, `links`), `summary`, `skills`, `experience` (`title`, `company`, `location`, `dates`, `bullets`), `projects` (`name`, `bullets`), `education` (`degree`, `school`, `dates`, `details`) and `other` (`heading`, `items`, read as `part['items']`). Every value is escaped for LaTeX, so no text from a resume or a model can run a LaTeX command.
 
+## Visa sponsorship and work authorization
+
+Before your first applications AIHawk asks once whether you need visa sponsorship, and where you can work without it, and keeps the answers as `needs_sponsorship` and `work_authorization` in Your answers (Settings, `e`), where you can change them. Forms answer every sponsorship or work authorization question from those two answers alone, never from a guess. A question that assumes something untrue of you, such as "given that we sponsor your visa, could you relocate?" when you need no sponsorship, gets the form's N/A option or "N/A, I do not need visa sponsorship", never a bare yes. Left unanswered, a form that asks stops as missing information.
+
 ## What it costs
 
 AIHawk counts the tokens of every model call and prices them with LiteLLM's price list. The details of each application, on `s`, say what it cost. A model LiteLLM does not price, such as a local one, is counted as a call of unknown cost.
@@ -59,6 +63,8 @@ What the forms are told about you beyond the CV (email, phone, location, links, 
 | `decision_model` | `anthropic/claude-haiku-5-5` | Answers for each posting how sure it is that the job is in line with you, from 0 to 100, which makes the score from 1 to 5, with the keywords that match, the ones missing and any hard blockers; `i` shows them. Ten postings go in one request. |
 | `api_base` | empty | The address of a provider that is not at its default one, by provider: `{ollama: http://192.168.1.20:11434}`. A router's address is refused. |
 | `vision` | `auto` | Whether the forms model is shown screenshots of the page. `auto` asks LiteLLM whether the model reads images, and a model it does not know reads text only. `on` or `off` says so yourself, for example `on` for a local vision model. Off, the model reads the page as text: see "Models that read no images" below. |
+| `max_typed_chars` | `600` | The longest text the browser is asked to type into a field, in characters: about a minute and a half at 80 words a minute. A longer text is not typed: the model writes a shorter one. `0` means no limit. |
+| `typing_wpm` | `80` | How fast the browser types, in words a minute (five characters a word), from 10 to 140. The browser's own pace is about 35. AIHawk keeps the browser's human rhythm (uneven gaps, faster when the hands alternate, the odd pause to think) and scales it to this pace; it never types every key with the same gap. `0` keeps the browser's own pace. |
 | `filters.include` | empty | Title words to search for. With no `plan`, each word is one title. AIHawk asks for a resume until there is a CV and at least one of these. Reading a resume writes this and `plan`, and the Settings screen does not offer them: a different search comes from a different resume. |
 | `filters.exclude` | empty | Whole words: a posting whose title has one of them is left out. |
 | `filters.locations` | empty | Places a posting's location must name, as whole words. |

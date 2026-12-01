@@ -106,8 +106,11 @@ def resume(tmp_path: Path) -> Path:
     return path
 
 
-def scripted_app(home: Path, resume: Path | None, **options: Any) -> AIHawk:
+def scripted_app(home: Path, resume: Path | None, work_rights: bool = True, **options: Any) -> AIHawk:
     app = AIHawk(home, resume, **options)
+    if work_rights:
+        # The sponsorship question is answered, as after a first batch: a test of it says so.
+        app.session.store.set_answer("needs_sponsorship", "no", source="person")
     model = ScriptedModelForApp()
     app.session._client = model
     saved = app.session.save_key
@@ -248,7 +251,7 @@ def test_no_key_asks_for_one_and_keeps_it_on_this_computer(home: Path, resume: P
 
 
 def fake_apply(app: AIHawk, outcomes: list[Outcome], calls: list[Any]) -> None:
-    async def apply_to_job(client: Any, model: str, job: Any, cv: str, answers: str, cv_file: Path, data_dir: Path, profile: Path, guidance: str = "", reaches: frozenset[str] = frozenset(), key_env: str = "") -> Outcome:
+    async def apply_to_job(client: Any, model: str, job: Any, cv: str, answers: str, cv_file: Path, data_dir: Path, profile: Path, guidance: str = "", *rest: Any) -> Outcome:
         calls.append({"job": job, "answers": answers, "guidance": guidance, "cv_file": cv_file, "profile": profile})
         return outcomes.pop(0)
 
@@ -2964,7 +2967,7 @@ def refusal(code: int, message: str, service_code: str = "", kind: type = APISta
     return error
 
 
-NO_CREDIT_WORDS = "Your Anthropic account has no credit or quota left. Add some at https://console.anthropic.com/settings/keys, then {}"
+NO_CREDIT_WORDS = "Your Anthropic account has no credit or quota left. Add some at https://console.anthropic.com/settings/billing, then {}"
 REFUSALS = [
     (refusal(402, "payment required"), "no_credit", NO_CREDIT_WORDS.format(GO_ON)),
     (refusal(429, "You exceeded your current quota", "insufficient_quota", RateLimitError), "no_credit", NO_CREDIT_WORDS.format(GO_ON)),
@@ -3227,3 +3230,49 @@ def test_too_many_requests_while_scoring_does_not_ask_the_rate_limit_question(
     assert "resume_read" in steps_of(tracked)
 
 
+
+
+def test_visa_sponsorship_is_asked_once_before_the_first_batch_and_kept_with_the_answers(home: Path, resume: Path, restored_apply: Any) -> None:
+    calls: list[Any] = []
+
+    async def run() -> None:
+        app = scripted_app(home, resume, work_rights=False)
+        fake_apply(app, [Outcome("submitted", "sent"), Outcome("submitted", "sent")], calls)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await settle(pilot, app)
+            await pilot.press("a")
+            await wait_for_screen(pilot, Choice)
+            assert "visa sponsorship" in app.screen.question
+            await pilot.press("enter")  # No, I can already work there
+            await wait_for_screen(pilot, TextPrompt)
+            app.screen.query_one(Input).value = "the United States"
+            await pilot.press("enter")
+            await wait_for_screen(pilot, SendBatch)
+            await pilot.press("enter")
+            await wait_for_apply(pilot, app)
+            answers = app.session.store.answers()
+            assert answers["needs_sponsorship"] == "no"
+            assert answers["work_authorization"] == "Authorized to work in the United States without visa sponsorship"
+            # Asked once: the next press of a asks no more.
+            await pilot.press("down", "a")
+            await pilot.pause(0.3)
+            assert not isinstance(app.screen, Choice)
+
+    asyncio.run(run())
+    assert "needs_sponsorship: no" in calls[0]["answers"]
+
+
+def test_sponsorship_left_for_later_is_not_asked_again_in_the_same_run(home: Path, resume: Path, restored_apply: Any) -> None:
+    async def run() -> None:
+        app = scripted_app(home, resume, work_rights=False)
+        fake_apply(app, [Outcome("submitted", "sent")], [])
+        async with app.run_test(size=(140, 40)) as pilot:
+            await settle(pilot, app)
+            await pilot.press("a")
+            await wait_for_screen(pilot, Choice)
+            await pilot.press("escape")
+            await wait_for_screen(pilot, SendBatch)
+            assert "needs_sponsorship" not in app.session.store.answers()
+            assert "Left for later" in logged(app)
+
+    asyncio.run(run())

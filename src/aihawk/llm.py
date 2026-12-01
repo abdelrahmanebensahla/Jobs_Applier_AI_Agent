@@ -23,7 +23,7 @@ from openai import (
     RateLimitError,
 )
 
-from aihawk.config import KEYLESS, Config, ConfigError, key_page, key_variable, provider_name, provider_of
+from aihawk.config import KEYLESS, Config, ConfigError, billing_page, key_page, key_variable, provider_name, provider_of
 
 # A model that hangs would hold a request for ten minutes with the SDKs' own default.
 TIMEOUT = 180.0
@@ -182,6 +182,8 @@ def no_credit(error: BaseException) -> bool:
 
 # A key can be in a message the service sends back; it never reaches the screen.
 KEY_SHAPE = re.compile(r"(?:sk|AIza|gsk|xai)[-_A-Za-z0-9]{6,}")
+# What LiteLLM adds to an error's text about its retries, which says nothing to the person.
+RETRIED = re.compile(r"\s*LiteLLM Retried: \d+ times?\.?", re.IGNORECASE)
 # How much of an unexplained refusal a person is shown.
 REFUSAL_WORDS = 120
 # A code the service sends is sent on only when it looks like one.
@@ -232,9 +234,9 @@ def error_name(error: BaseException) -> str:
 
 
 def refusal_in_words(error: BaseException) -> str:
-    """The provider's own message for a refusal, without keys, cut to a few words."""
+    """The provider's own message for a refusal, without keys and without LiteLLM's note of its retries, cut to a few words."""
     _, message = reply(error)
-    message = KEY_SHAPE.sub("sk-…", message).strip()
+    message = RETRIED.sub("", KEY_SHAPE.sub("sk-…", message)).strip()
     if message.startswith("Error code:"):
         return ""
     return message if len(message) <= REFUSAL_WORDS else message[: REFUSAL_WORDS - 1].rstrip() + "…"
@@ -258,7 +260,8 @@ def explain(error: Exception, step: str = "press → to go on.") -> str:
         variable = f" ({key_variable(provider)})" if provider else ""
         return f"{who} refused the API key{variable}. Check it{where}, then {step}"
     if why == "no_credit":
-        return f"Your {name or 'AI provider'} account has no credit or quota left. Add some{where}, then {step}"
+        top_up = billing_page(provider) or page
+        return f"Your {name or 'AI provider'} account has no credit or quota left. Add some{f' at {top_up}' if top_up else ''}, then {step}"
     if why == "no_access":
         said = refusal_in_words(error)
         return f"{who} refused this key for the request{': ' + said.rstrip('.') if said else ''}. Then {step}"
