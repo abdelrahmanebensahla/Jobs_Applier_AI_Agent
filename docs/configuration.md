@@ -29,6 +29,14 @@ Try one with `AIHAWK_DRY_RUN=1` first: the form is filled and nothing is sent, a
 
 An endpoint that refuses a JSON schema for an answer (DeepSeek documents only plain JSON objects) is asked once and then for plain JSON with the schema in the instructions.
 
+## A resume tailored to one job
+
+Press `t` on a job. The forms model rewrites your resume for that posting: it may reorder, leave out and rephrase what your CV says, in the posting's words where your CV says the same thing, and nothing else. Each draft is then checked against your CV: a skill, a number, a tool or product name, a missing keyword the posting asked for, a changed job title, company, date or school, or a changed contact detail that your CV does not state refuses the draft, and the next one is told why. A draft that passes is scored again by the decision model; the drafts stop when the fit is 85% sure, stops rising, or after three. If no draft passes, your own CV goes with the job.
+
+The PDF is typeset by [tectonic](https://tectonic-typesetting.github.io/en-US/install.html), which you install once; its first PDF fetches the LaTeX packages it needs. It is kept in `data/cvs/tailored/`, and it is the CV attached to that job's application. `i` shows its fit and where it is. Every resume made is kept in the `resume_variants` table of `data/jobs.db`.
+
+The template is a plain one-column page. To use your own, put a `resume.tex` beside `aihawk.yaml`: `\VAR{name}` prints a value, `%% for job in experience` and `\BLOCK{if ...}` are the logic, `%#` starts a comment. The values are `name`, `headline`, `contact_line`, `contact` (`email`, `phone`, `location`, `links`), `summary`, `skills`, `experience` (`title`, `company`, `location`, `dates`, `bullets`), `projects` (`name`, `bullets`), `education` (`degree`, `school`, `dates`, `details`) and `other` (`heading`, `items`, read as `part['items']`). Every value is escaped for LaTeX, so no text from a resume or a model can run a LaTeX command.
+
 ## What it costs
 
 AIHawk counts the tokens of every model call and prices them with LiteLLM's price list. The details of each application, on `s`, say what it cost. A model LiteLLM does not price, such as a local one, is counted as a call of unknown cost.
@@ -48,7 +56,7 @@ What the forms are told about you beyond the CV (email, phone, location, links, 
 | `max_age_days` | `15` | How many days back a search looks; "Posted within (days)" in Settings. AIHawk downloads only the part of the database these days need, all of it before the first search. The database holds the last 30 days, so a larger number finds nothing more. A posting its source does not date is dated by the day the database first saw it. |
 | `model` | `anthropic/claude-sonnet-5-5` | Fills the application forms. It needs tool calls and image input: a small local model may not manage. |
 | `quick_model` | `anthropic/claude-haiku-5-5` | Writes the search plan from your CV, and the other short calls of a search. |
-| `decision_model` | `anthropic/claude-haiku-5-5` | Answers for each posting how sure it is that the job is in line with you, from 0 to 100; that makes the score, from 1 to 5. Ten postings go in one request. |
+| `decision_model` | `anthropic/claude-haiku-5-5` | Answers for each posting how sure it is that the job is in line with you, from 0 to 100, which makes the score from 1 to 5, with the keywords that match, the ones missing and any hard blockers; `i` shows them. Ten postings go in one request. |
 | `api_base` | empty | The address of a provider that is not at its default one, by provider: `{ollama: http://192.168.1.20:11434}`. A router's address is refused. |
 | `vision` | `auto` | Whether the forms model is shown screenshots of the page. `auto` asks LiteLLM whether the model reads images, and a model it does not know reads text only. `on` or `off` says so yourself, for example `on` for a local vision model. Off, the model reads the page as text: see "Models that read no images" below. |
 | `filters.include` | empty | Title words to search for. With no `plan`, each word is one title. AIHawk asks for a resume until there is a CV and at least one of these. Reading a resume writes this and `plan`, and the Settings screen does not offer them: a different search comes from a different resume. |

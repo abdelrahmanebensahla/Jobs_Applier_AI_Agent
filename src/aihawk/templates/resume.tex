@@ -1,0 +1,90 @@
+%# A plain one-column resume. Every \VAR{} is escaped for LaTeX before it is written: a template cannot print raw text.
+%# To use your own, put a resume.tex beside aihawk.yaml with the same slots: name, headline, contact, summary, skills,
+%# experience, projects, education and other.
+\documentclass[11pt]{article}
+\usepackage[margin=0.7in]{geometry}
+\usepackage{fontspec}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\setlist[itemize]{leftmargin=1.2em, topsep=1pt, itemsep=0pt, parsep=0pt}
+\setlength{\parindent}{0pt}
+\pagestyle{empty}
+\newcommand{\heading}[1]{\vspace{8pt}{\large\bfseries #1}\par\vspace{1pt}\hrule\vspace{4pt}}
+
+\begin{document}
+
+{\LARGE\bfseries \VAR{name}}\par
+%% if headline
+\vspace{2pt}{\large \VAR{headline}}\par
+%% endif
+\vspace{2pt}
+\VAR{contact_line}\par
+
+%% if summary
+\heading{Summary}
+\VAR{summary}\par
+%% endif
+
+%% if skills
+\heading{Skills}
+\VAR{skills | join(", ")}\par
+%% endif
+
+%% if experience
+\heading{Experience}
+%% for job in experience
+\textbf{\VAR{job.title}}\BLOCK{if job.company}, \VAR{job.company}\BLOCK{endif}
+\hfill \VAR{job.dates}\par
+%% if job.location
+{\small \VAR{job.location}}\par
+%% endif
+%% if job.bullets
+\begin{itemize}
+%% for bullet in job.bullets
+  \item \VAR{bullet}
+%% endfor
+\end{itemize}
+%% endif
+\vspace{3pt}
+%% endfor
+%% endif
+
+%% if projects
+\heading{Projects}
+%% for project in projects
+\textbf{\VAR{project.name}}\par
+%% if project.bullets
+\begin{itemize}
+%% for bullet in project.bullets
+  \item \VAR{bullet}
+%% endfor
+\end{itemize}
+%% endif
+\vspace{3pt}
+%% endfor
+%% endif
+
+%% if education
+\heading{Education}
+%% for school in education
+\textbf{\VAR{school.degree}}\BLOCK{if school.school}, \VAR{school.school}\BLOCK{endif}
+\hfill \VAR{school.dates}\par
+%% if school.details
+\begin{itemize}
+%% for detail in school.details
+  \item \VAR{detail}
+%% endfor
+\end{itemize}
+%% endif
+\vspace{3pt}
+%% endfor
+%% endif
+
+%% for part in other
+%% if part['items']
+\heading{\VAR{part.heading}}
+\VAR{part['items'] | join(" · ")}\par
+%% endif
+%% endfor
+
+\end{document}

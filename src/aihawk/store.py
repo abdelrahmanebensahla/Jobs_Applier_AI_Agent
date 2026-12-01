@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -54,6 +55,39 @@ CREATE TABLE IF NOT EXISTS accounts (
 )
 """
 
+# The fit of each scored posting: how sure the decision model is, and the keywords behind it. One row per job, the latest.
+FIT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS fit_scores (
+    job_id TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    certainty REAL NOT NULL,
+    matched TEXT NOT NULL,
+    missing TEXT NOT NULL,
+    blockers TEXT NOT NULL,
+    at TEXT NOT NULL
+)
+"""
+
+# Each resume tailored for a job, newest last: the resume's parts, the fit it scored (null when its score got no answer), how many
+# drafts it took, what the check refused, whether the base stood, and its PDF.
+VARIANTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS resume_variants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    resume TEXT NOT NULL,
+    certainty REAL,
+    matched TEXT NOT NULL,
+    missing TEXT NOT NULL,
+    blockers TEXT NOT NULL,
+    drafts INTEGER NOT NULL,
+    refused TEXT NOT NULL,
+    base INTEGER NOT NULL,
+    pdf TEXT NOT NULL,
+    at TEXT NOT NULL
+)
+"""
+
 ANSWERS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS answers (
     name TEXT PRIMARY KEY,
@@ -91,6 +125,31 @@ LEXICAL_SHARE = 0.5
 # A spreadsheet runs a cell that starts like a formula; such a cell is written as text.
 FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 COLUMNS = ("When", "Company", "Role", "Status", "What the page said", "Posting", "Final address", "Screenshot", "What was filled", "Page text")
+
+
+@dataclass(frozen=True)
+class Fit:
+    """How well a posting fits the CV: how sure the decision model is that it is in line (0 to 1), the posting's keywords the CV
+    shows, the ones it asks for that the CV does not, and the hard requirements the candidate does not meet."""
+
+    certainty: float
+    matched: tuple[str, ...] = field(default_factory=tuple)
+    missing: tuple[str, ...] = field(default_factory=tuple)
+    blockers: tuple[str, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class Variant:
+    """A resume tailored for one job, as it was kept: see tailor.py."""
+
+    resume: dict[str, object]
+    fit: Fit | None
+    drafts: int
+    refused: tuple[str, ...]
+    base: bool
+    pdf: Path
+    model: str = ""
+    at: str = ""
 
 
 @dataclass(frozen=True)
@@ -170,6 +229,9 @@ class Store:
         self._db.execute(SCHEMA)
         self._db.execute(ANSWERS_SCHEMA)
         self._db.execute(ACCOUNTS_SCHEMA)
+        self._db.execute(FIT_SCHEMA)
+        self._db.execute(VARIANTS_SCHEMA)
+        self._db.execute("CREATE INDEX IF NOT EXISTS resume_variants_job ON resume_variants (job_id)")
         # A store from before the cost was kept gets the column; the rows keep their nulls.
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
         if "cost" not in columns:
@@ -354,6 +416,44 @@ class Store:
     def set_score(self, job_id: str, score: float) -> None:
         self._db.execute("UPDATE jobs SET status = 'scored', score = ?, updated = ? WHERE id = ?", (score, _now(), job_id))
         self._db.commit()
+
+    def set_fit(self, job_id: str, model: str, fit: Fit) -> None:
+        """The fit behind a job's score, replacing an earlier one."""
+        self._db.execute(
+            "INSERT OR REPLACE INTO fit_scores (job_id, model, certainty, matched, missing, blockers, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (job_id, model, fit.certainty, json.dumps(list(fit.matched)), json.dumps(list(fit.missing)), json.dumps(list(fit.blockers)), _now()),
+        )
+        self._db.commit()
+
+    def fit(self, job_id: str) -> Fit | None:
+        """The fit kept for a job; None for one scored before fits were kept, or not scored."""
+        row = self._db.execute("SELECT certainty, matched, missing, blockers FROM fit_scores WHERE job_id = ?", (job_id,)).fetchone()
+        if row is None:
+            return None
+        return Fit(row["certainty"], *(tuple(json.loads(row[name])) for name in ("matched", "missing", "blockers")))
+
+    def add_variant(self, job_id: str, variant: Variant) -> None:
+        """A resume tailored for the job, kept beside the ones before it."""
+        fit = variant.fit or Fit(0.0)
+        self._db.execute(
+            "INSERT INTO resume_variants (job_id, model, resume, certainty, matched, missing, blockers, drafts, refused, base, pdf, at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                job_id, variant.model, json.dumps(variant.resume, ensure_ascii=False), variant.fit.certainty if variant.fit else None,
+                json.dumps(list(fit.matched)), json.dumps(list(fit.missing)), json.dumps(list(fit.blockers)),
+                variant.drafts, json.dumps(list(variant.refused)), int(variant.base), str(variant.pdf), _now(),
+            ),
+        )
+        self._db.commit()
+
+    def variant(self, job_id: str) -> Variant | None:
+        """The newest resume tailored for the job, or None."""
+        row = self._db.execute("SELECT * FROM resume_variants WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
+        if row is None:
+            return None
+        lists = (tuple(json.loads(row[name])) for name in ("matched", "missing", "blockers"))
+        fit = None if row["certainty"] is None else Fit(row["certainty"], *lists)
+        return Variant(json.loads(row["resume"]), fit, row["drafts"], tuple(json.loads(row["refused"])), bool(row["base"]), Path(row["pdf"]), row["model"], row["at"])
 
     def set_statuses(self, job_ids: list[str], status: str) -> None:
         self._db.executemany("UPDATE jobs SET status = ?, updated = ? WHERE id = ?", [(status, _now(), job_id) for job_id in job_ids])
