@@ -29,7 +29,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, TextContent
 
-from aihawk.browser_server import WPM_VARIABLE
+from aihawk.browser_server import SHORT_WPM_VARIABLE, WPM_VARIABLE
 from aihawk.config import DRY_RUN_ENV, dry_run
 from aihawk.database import Job
 from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
@@ -123,7 +123,7 @@ LOOP_CHECK_AFTER, LOOP_CHECK_EVERY, LOOP_CHECK_CALLS, LOOP_CHECK_SURE = 30, 10, 
 # for that spent minutes on screenshots and status, and the loop check stopped the run as stuck (20 of 28 stuck runs). _Patient waits
 # for it, reading only the server's structured typing state. It waits at most TYPING_S_PER_CHAR for each character of the
 # text (the slowest pace measured is 0.38) and TYPING_MARGIN_S over, never past TYPING_MAX_S; 2,000 characters take 8 to 13 minutes.
-TYPING_POLL_S, TYPING_S_PER_CHAR, TYPING_MARGIN_S, TYPING_MAX_S = 3.0, 0.5, 60.0, 900.0
+TYPING_POLL_S, TYPING_S_PER_CHAR, TYPING_MARGIN_S, TYPING_MAX_S = 1.0, 0.5, 60.0, 900.0
 LOOP_CHECK_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -310,10 +310,12 @@ class Report:
 # AIHawk sets by default (typing_wpm, aihawk.browser_server). A long text still takes minutes, so a text longer than the limit
 # (max_typed_chars, 0 for none) is not typed: the model is asked for a shorter one.
 TYPED_RULE = """\
-- The browser types at a person's pace. Keep every text you type to {limit} characters or fewer: a cover letter
-  or a long answer is a few plain sentences, never a page."""
+- The browser types at a person's pace, so every character costs time. Keep every text you type to {limit} characters or
+  fewer, and most far shorter: a yes or no question gets yes or no and at most a few words ("Yes, I live in Jersey
+  City."), a "why us" or "tell us about" question one or two plain sentences, a cover letter three. Never repeat what the
+  CV or another field already says, and never restate the question."""
 TOO_LONG = (
-    "Not typed: that text is {length} characters, and the browser types about three a second. Write it again in {limit} characters "
+    "Not typed: that text is {length} characters, and every character takes the browser time. Write it again in {limit} characters "
     "or fewer, keeping what matters most, then type it."
 )
 TYPING_TOOL = "browser_type"
@@ -573,6 +575,8 @@ async def fill_form(
             # The plugins say two visits to the mailbox; the code holds the model to it, whatever it reasons.
             if name == "browser_navigate" and watch.one_visit_too_many(str(arguments.get("url", ""))):
                 return _blocked(NO_CODE, NO_CODE_REASON, watch.turns)
+            if name == TYPING_TOOL and isinstance(arguments.get("text"), str):
+                clock.typed_chars += len(arguments["text"])
             result = await session.call_tool(name, arguments)
             if name == "browser_navigate" and watch.in_mailbox and not _is_mailbox(await _address_now(session)):
                 # The mailbox sent the browser to its sign-in page: that is the person's to do, once.
@@ -793,6 +797,7 @@ class _Clock:
     tokens_in: int = 0
     tokens_out: int = 0
     tool_calls: int = 0
+    typed_chars: int = 0
     check_s: float = 0.0
     tools: dict[str, list[float]] = field(default_factory=dict)
     note: Callable[[str], None] = lambda line: None
@@ -815,11 +820,13 @@ class _Clock:
         tools = sum(seconds for _, seconds in self.tools.values())
         busiest = sorted(self.tools.items(), key=lambda item: -item[1][1])
         each = ", ".join(f"{name} {int(count)}x {seconds:.0f}s" for name, (count, seconds) in busiest)
+        typing_s = self.tools.get(TYPING_TOOL, [0, 0.0])[1]
+        pace = f", typed {self.typed_chars:,} characters at {self.typed_chars / typing_s:.1f} a second" if typing_s and self.typed_chars else ""
         per_turn = self.model_s / self.model_calls if self.model_calls else 0.0
         return (
             f"== timing: {total:.0f}s in all; model {self.model_s:.0f}s over {self.model_calls} turns ({per_turn:.1f}s a turn, "
             f"{self.tool_calls} tool calls, {self.tokens_in:,} tokens in, {self.tokens_out:,} out); browser {tools:.0f}s ({each}); "
-            f"loop check {self.check_s:.0f}s; other {max(total - self.model_s - tools - self.check_s, 0):.0f}s"
+            f"loop check {self.check_s:.0f}s{pace}; other {max(total - self.model_s - tools - self.check_s, 0):.0f}s"
         )
 
 
@@ -1028,7 +1035,7 @@ async def _open_browser(session: Browser, profile: Path) -> None:
 SECRET_VARIABLE = re.compile(r"API_KEY$|_SECRET|_TOKEN$|^AWS_|^AZURE_|^GOOGLE_APPLICATION_CREDENTIALS$", re.IGNORECASE)
 
 
-def server_parameters(upload_dir: Path, home: Path, typing_wpm: int = 0) -> StdioServerParameters:
+def server_parameters(upload_dir: Path, home: Path, typing_wpm: int = 0, short_typing_wpm: int = 0) -> StdioServerParameters:
     # The browser is given the environment without the providers' keys: nothing it does needs them.
     environment = {
         **{name: value for name, value in os.environ.items() if not SECRET_VARIABLE.search(name)},
@@ -1038,21 +1045,22 @@ def server_parameters(upload_dir: Path, home: Path, typing_wpm: int = 0) -> Stdi
         # The person sees the window: what is done in their name happens in front of them.
         "STEALTHFOX_HEADLESS": "0",
     }
-    if not typing_wpm:
+    if not typing_wpm and not short_typing_wpm:
         return StdioServerParameters(command=sys.executable, args=["-m", "invisible_playwright_mcp"], env=environment)
-    # The same server, its typing hand moved to the person's pace (aihawk.browser_server).
+    # The same server, its typing hand moved to the person's pace, and short fields to theirs (aihawk.browser_server).
     environment[WPM_VARIABLE] = str(typing_wpm)
+    environment[SHORT_WPM_VARIABLE] = str(short_typing_wpm)
     return StdioServerParameters(command=sys.executable, args=["-m", "aihawk.browser_server"], env=environment)
 
 
 @asynccontextmanager
-async def _server(upload_dir: Path, home: Path, typing_wpm: int = 0) -> AsyncIterator[tuple[Browser, str]]:
+async def _server(upload_dir: Path, home: Path, typing_wpm: int = 0, short_typing_wpm: int = 0) -> AsyncIterator[tuple[Browser, str]]:
     """The browser server, started: a session on it, and the instructions it gives about driving a page."""
     home.mkdir(parents=True, exist_ok=True)
     try:
         # The server's own messages go to a file: on the person's terminal they would draw over the screen.
         with (home / "server.log").open("a", encoding="utf-8") as server_log:
-            async with stdio_client(server_parameters(upload_dir, home, typing_wpm), errlog=server_log) as (read, write), ClientSession(read, write) as session:
+            async with stdio_client(server_parameters(upload_dir, home, typing_wpm, short_typing_wpm), errlog=server_log) as (read, write), ClientSession(read, write) as session:
                 started = await session.initialize()
                 yield _Patient(session), started.instructions or ""
     except ExceptionGroup as group:
@@ -1077,6 +1085,7 @@ async def apply_to_job(
     pictures: bool = True,
     typed_limit: int = 0,
     typing_wpm: int = 0,
+    short_typing_wpm: int = 0,
 ) -> Outcome:
     """Open the browser on the person's profile, fill the job's form and send it: the person's selection and Enter came before."""
     # Without the profile: the application before this one closed the browser a moment ago, and its lock may not be gone yet. The
@@ -1084,7 +1093,7 @@ async def apply_to_job(
     if blockers := browser_blockers():
         return Outcome("blocked", blockers[0].words, reason=blockers[0].name)
     shot = data_dir / "proofs" / f"{safe_name(job.id)}.png"
-    async with _server(cv_file.parent, data_dir / "browser", typing_wpm) as (session, page_rules):
+    async with _server(cv_file.parent, data_dir / "browser", typing_wpm, short_typing_wpm) as (session, page_rules):
         listed = await session.list_tools()
         tools = [
             {"type": "function", "function": {"name": tool.name, "description": tool.description or tool.name, "parameters": tool.inputSchema}}

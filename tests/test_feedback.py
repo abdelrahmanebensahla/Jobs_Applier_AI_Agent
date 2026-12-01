@@ -69,7 +69,7 @@ def test_a_text_longer_than_the_limit_is_not_typed_and_the_model_is_asked_for_a_
     assert typed(browser) == ["Short letter."]
     told = [m["content"] for m in model.requests[1]["messages"] if m.get("role") == "tool"]
     assert any("900 characters" in answer and "600" in answer for answer in told)
-    assert "600 characters or fewer" in model.requests[0]["messages"][0]["content"]
+    assert "600 characters or fewer" in " ".join(model.requests[0]["messages"][0]["content"].split())
 
 
 def test_with_no_limit_a_long_text_is_typed_as_it_is() -> None:
@@ -79,7 +79,7 @@ def test_with_no_limit_a_long_text_is_typed_as_it_is() -> None:
 
 
 def test_the_typing_limit_has_a_short_default_and_is_a_setting(tmp_path: Path) -> None:
-    assert load_config(tmp_path).max_typed_chars == 600
+    assert load_config(tmp_path).max_typed_chars == 300
     (tmp_path / "aihawk.yaml").write_text("max_typed_chars: 0\n", encoding="utf-8")
     assert load_config(tmp_path).max_typed_chars == 0
     (tmp_path / "aihawk.yaml").write_text("max_typed_chars: lots\n", encoding="utf-8")
@@ -159,3 +159,15 @@ def test_a_whole_page_sent_in_one_reply_is_filled_in_order_in_one_turn() -> None
     # Each call gets its own answer, in the order sent.
     answers = [message["tool_call_id"] for message in model.requests[1]["messages"] if isinstance(message, dict) and message.get("role") == "tool"]
     assert answers == ["1", "2", "3", "4", "5"]
+
+
+def test_answers_are_kept_short() -> None:
+    rules = " ".join(instructions("", "", True, 300).split())
+    assert "300 characters or fewer" in rules and "a yes or no question gets yes or no" in rules
+
+
+def test_the_timing_says_how_many_characters_were_typed_and_how_fast(tmp_path: Path) -> None:
+    clock = apply_module._Clock()
+    clock.typed_chars = 300
+    clock.tool("browser_type", 50.0)
+    assert "typed 300 characters at 6.0 a second" in clock.summary()
