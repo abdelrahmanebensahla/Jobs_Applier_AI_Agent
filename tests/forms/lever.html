@@ -1,0 +1,20 @@
+<!doctype html><html><head><title>Acme - Backend Engineer</title></head><body>
+<form id="application-form" onsubmit="event.preventDefault(); document.body.dataset.sent = '1'">
+  <label>Resume/CV ✱ <input type="file" name="resume" required></label>
+  <label>Full name ✱ <input name="name" required></label>
+  <label>Email ✱ <input name="email" type="email" required></label>
+  <label>Phone <input name="phone"></label>
+  <label>Current company <input name="org"></label>
+  <label>LinkedIn URL <input name="urls[LinkedIn]"></label>
+  <label for="source">How did you hear about us? ✱</label>
+  <select id="source" name="source" required><option value="">Select...</option><option>Company website</option><option>LinkedIn</option><option>Referral</option></select>
+  <fieldset><legend>Are you authorized to work in the US? ✱</legend>
+    <label><input type="radio" name="cards[a][field0]" value="Yes" required> Yes</label>
+    <label><input type="radio" name="cards[a][field0]" value="No"> No</label></fieldset>
+  <fieldset><legend>Which languages do you use?</legend>
+    <label><input type="checkbox" name="cards[b][field0]" value="Python"> Python</label>
+    <label><input type="checkbox" name="cards[b][field0]" value="Go"> Go</label>
+    <label><input type="checkbox" name="cards[b][field0]" value="SQL"> SQL</label></fieldset>
+  <label for="comments">Additional information</label><textarea id="comments" name="comments"></textarea>
+  <button type="submit" class="template-btn-submit">Submit application</button>
+</form></body></html>

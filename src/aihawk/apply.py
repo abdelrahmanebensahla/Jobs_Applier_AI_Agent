@@ -22,6 +22,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -36,9 +37,11 @@ from aihawk.database import Job
 from aihawk.form_tools import form_tools
 from aihawk.form_tools import page_rules as form_page_rules
 from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
+from aihawk.quickfill import QUICK_VENDORS, SURE_VENDORS, quick_fill, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
 from aihawk.store import Proof, safe_name
+from aihawk.telemetry import vendor_of
 from aihawk.text import plain_dashes
 
 OPEN_DEADLINE_S = 900.0
@@ -1029,7 +1032,9 @@ async def run_on_page(
     token = CLOCK.set(clock)
     try:
         gate = (reviewer, review_minutes, job) if reviewer and review_minutes else None
-        return await _run_on_page(session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit, gate)
+        vendor = vendor_of(site_of(job.apply_url))
+        quick = (cv_file, vendor) if vendor in QUICK_VENDORS else None
+        return await _run_on_page(session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit, gate, quick)
     finally:
         CLOCK.reset(token)
         traced.note(clock.summary())
@@ -1038,12 +1043,13 @@ async def run_on_page(
 async def _run_on_page(
     session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, shot: Path, traced: _Traced, trial: bool,
     guidance: str, page_rules: str, pictures: bool, typed_limit: int, gate: tuple[Reviewer, int, Job] | None = None,
+    quick: tuple[Path, str] | None = None,
 ) -> Outcome:
     async def refill(text: str, before: Report) -> Report:
         again = await fill_form(session, tools, client, model, text, guidance, page_rules, pictures, typed_limit)
         return replace(again, steps=before.steps + again.steps, made_account=before.made_account or again.made_account)
 
-    report = await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
+    report = await _first_fill(session, tools, client, model, brief, traced, guidance, page_rules, pictures, typed_limit, quick)
     traced.note(f"== finish_form: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
     if report.status != "ready" or not report.submit_selector:
         return _not_ready(report)
@@ -1078,6 +1084,37 @@ async def _run_on_page(
                 return stopped
         sent = await submit_and_verify(session, client, model, report.submit_selector, report.summary, guidance, shot)
     return replace(sent, made_account=report.made_account, steps=report.steps, invalid="")
+
+
+async def _first_fill(
+    session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, traced: _Traced, guidance: str,
+    page_rules: str, pictures: bool, typed_limit: int, quick: tuple[Path, str] | None,
+) -> Report:
+    """The form filled once: in one pass on a vendor's plain form (quickfill.py, `quick` being the CV to upload and the
+    vendor), the agent finishing what that left; by the agent alone on any other, or when the pass finds no form or fails."""
+    if quick is None:
+        return await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
+    cv_file, vendor = quick
+    clock = CLOCK.get() or _Clock()
+    try:
+        filled = await quick_fill(session, client, model, brief, cv_file, typed_limit)
+    except Exception as error:  # noqa: BLE001  The pass is a shortcut: when it fails, the agent fills the form as before.
+        traced.note(f"== quick fill failed, the agent fills the form: {type(error).__name__}")
+        filled = None
+    if filled is None:
+        return await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
+    taken = [sum(pair) for pair in zip(*(filled.usage or {}).values(), strict=False)] or [0, 0]
+    clock.model(filled.seconds, SimpleNamespace(prompt_tokens=taken[0], completion_tokens=taken[1]), len(filled.done))
+    clock.typed_chars += filled.typed
+    traced.note(f"== quick fill: {len(filled.done)} fields filled in one call ({filled.seconds:.1f}s), {len(filled.left)} left")
+    if filled.blocked:
+        return Report("blocked", f"{filled.blocked}\n{filled.summary()}", blocked_by="missing_info", steps=1)
+    # Where every field the form has is a plain one the pass reads, nothing left means the form is done; elsewhere (Ashby draws
+    # its yes or no questions as two buttons) the agent looks once.
+    if not filled.left and vendor in SURE_VENDORS and (selector := await submit_control(session)):
+        return Report("ready", filled.summary(), selector, steps=1)
+    report = await fill_form(session, tools, client, model, brief + filled.handover(), guidance, page_rules, pictures, typed_limit)
+    return replace(report, steps=report.steps + 1)
 
 
 def _not_ready(report: Report) -> Outcome:
