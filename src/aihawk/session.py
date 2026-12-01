@@ -22,8 +22,10 @@ from aihawk.llm import ACCOUNT_CAUSES, SPEND, Gateway, Mark, cause, make_client,
 from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
+from aihawk.render import render_pdf, template_text
 from aihawk.scoring import NOT_JUDGED, NotAnswering, fits, question, score
-from aihawk.store import SUBMITTED, Fit, Store, Stored, write_applied
+from aihawk.store import SUBMITTED, Fit, Store, Stored, Variant, safe_name, write_applied
+from aihawk.tailor import base_resume, tailor
 from aihawk.telemetry import Telemetry, vendor_of
 
 # The decision model reads the next WIDE postings the search ranked best and scores each of them, ten to a request and six
@@ -251,12 +253,44 @@ class Session:
         name = self.config.data_dir / "cvs" / CV_NAME_FILE
         return name.read_text(encoding="utf-8").strip() if name.is_file() else ""
 
+    def _cv_for(self, item: Stored) -> Path:
+        """The CV that goes with this job's form: the resume tailored for it when the person made one and its PDF is here, else
+        their CV as they gave it."""
+        variant = self.store.variant(item.job.id)
+        if variant is not None and not variant.base and variant.pdf.is_file():
+            return variant.pdf
+        return self._own_cv()
+
     def _own_cv(self) -> Path:
-        """The person's CV as they gave it, which goes with every form."""
+        """The person's CV as they gave it, which goes with every form unless a tailored one was made."""
         kept = sorted((self.config.data_dir / "cvs").glob("original-cv.*"))
         if not kept:
             raise ConfigError("your CV file is not kept: load your resume again")
         return kept[0]
+
+    async def tailor(self, item: Stored, log: Log) -> Variant:
+        """A resume tailored for this job from the person's CV, typeset to PDF and kept with the job. The forms model writes it,
+        the decision model scores it; a draft that states anything the CV does not is refused (tailor.py)."""
+        description = item.job.description
+        if not description.strip():
+            description = (await asyncio.to_thread(self.library.descriptions, [item.job.url]))[0]
+            if description:
+                self.store.set_description(item.job.id, description)
+        job = replace(item.job, description=description)
+        cv = self.config.cv.read_text(encoding="utf-8-sig")
+        asked = question(self.config.goals, _places(self.config))
+        base = await base_resume(self.client, self.config.model, cv, self.config.data_dir / "cvs" / "base-resume.json")
+        fit = self.store.fit(item.job.id)
+        if fit is None:
+            (judged,) = await fits(self.client, self.config.decision_model, cv, [job], asked, log)
+            fit = judged if isinstance(judged, Fit) else None
+        made = await tailor(self.client, self.config.model, self.config.decision_model, cv, base, job, fit, asked, log)
+        name = safe_name(base.get("name") or "") or "resume"
+        pdf = await asyncio.to_thread(
+            render_pdf, made.resume, self.config.data_dir / "cvs" / "tailored" / safe_name(item.job.id), f"{name}-resume", template_text(self.workspace))
+        variant = Variant(made.resume, made.fit, made.drafts, made.refused, made.base, pdf, self.config.model)
+        self.store.add_variant(item.job.id, variant)
+        return variant
 
     async def send(
         self, items: list[Stored], log: Log, begin: Callable[[int, int, Stored], None], done: Callable[[Stored, Outcome], None],
@@ -301,7 +335,7 @@ class Session:
         self.browsers += 1
         try:
             await self.engine_coming(note)
-            cv_file = self._own_cv()
+            cv_file = self._cv_for(item)
             outcome = await apply_to_job(
                 self.client, self.config.model, job, cv, answers, cv_file, self.config.data_dir, self.config.browser_profile, guidance, account)
         except Exception as error:

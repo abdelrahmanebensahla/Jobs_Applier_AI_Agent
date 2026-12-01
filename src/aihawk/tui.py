@@ -26,7 +26,22 @@ from aihawk.library import LibraryError, Stopped
 from aihawk.llm import account_problem, error_name, explain, not_answering, refused
 from aihawk.readiness import browser_blockers
 from aihawk.scoring import NotAnswering
-from aihawk.screens import WIDE_ENOUGH, Choice, Confirm, JobDetails, Rows, Said, SendBatch, SentList, Settings, SignIn, StopSending, TextPrompt, clipped
+from aihawk.screens import (
+    WIDE_ENOUGH,
+    Choice,
+    Confirm,
+    JobDetails,
+    Rows,
+    Said,
+    SendBatch,
+    SentList,
+    Settings,
+    SignIn,
+    StopSending,
+    TextPrompt,
+    clipped,
+    tailored_line,
+)
 from aihawk.session import Session
 from aihawk.store import OWN_ANSWERS, SENT_MARKS, SENT_WORDS, SUBMITTED, Stored
 
@@ -133,6 +148,7 @@ class AIHawk(App[None]):
         # Space and Enter both select: the table's own Enter comes as RowSelected, below. i reads the job.
         Binding("space", "toggle", "Select"),
         Binding("i", "details", "Details"),
+        Binding("t", "tailor", "Tailor"),
         Binding("a", "apply", "Apply"),
         Binding("s", "sent", "Sent"),
         Binding("o", "open_link", show=False),
@@ -793,7 +809,28 @@ class AIHawk(App[None]):
             if text:
                 self.session.store.set_description(item.job.id, text)
                 item = self.session.store.get(item.job.id) or item
-        self.push_screen(JobDetails(item, self.session.store.fit(item.job.id)))
+        self.push_screen(JobDetails(item, self.session.store.fit(item.job.id), self.session.store.variant(item.job.id)))
+
+    def action_tailor(self) -> None:
+        """A resume tailored for the job under the cursor, from the CV's facts alone; it goes with that job's application."""
+        item = self.current()
+        if item is None:
+            return
+        if any(worker.group == "tailor" and not worker.is_finished for worker in self.workers):
+            self.say("A resume is being tailored already. Wait for it to finish.")
+            return
+        self.tailor_for(item)
+
+    @work(group="tailor")
+    async def tailor_for(self, item: Stored) -> None:
+        company = clipped(item.job.company, 40).plain
+        self.say(f"Tailoring your resume for {company}: a few drafts, each checked against your CV…")
+        try:
+            variant = await self.session.tailor(item, self.say)
+        except Exception as error:  # noqa: BLE001  Said on the screen, as in start.
+            self.failed(error, step="press t to try again.")
+            return
+        self.say(tailored_line(company, item.score, variant), replace=True)
 
     def action_open_link(self) -> None:
         item = self.current()
