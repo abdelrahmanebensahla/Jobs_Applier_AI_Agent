@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from aihawk import errors
-from aihawk.apply import MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, Reviewer, apply_to_job, mail_provider, signed_in, site_of
+from aihawk.apply import LIMITS, MAILBOXES, NOTE, BrowserDidNotOpen, Limits, Outcome, Reviewer, apply_to_job, mail_provider, signed_in, site_of
 from aihawk.apply import sign_in as sign_in_browser
 from aihawk.config import Config, ConfigError, key_variable, load_config, provider_name
 from aihawk.database import load_manifest, search
@@ -22,6 +22,7 @@ from aihawk.liveness import posting_is_closed
 from aihawk.llm import ACCOUNT_CAUSES, SPEND, Gateway, Mark, cause, make_client, no_credit, not_answering, refused, sees_pictures, staged
 from aihawk.outreach import draft as draft_outreach
 from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
+from aihawk.preflight import route
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
 from aihawk.render import render_pdf, template_text
@@ -434,24 +435,33 @@ class Session:
         """Fill and send one application, once. What the page said is kept with it, and applied.csv is written."""
         if item.status in SUBMITTED:
             raise ConfigError(f"{item.job.company}: already sent, and not sent twice")
+        started = time.monotonic()
+        # Before any browser: a job board's link followed to the company's own form, a posting gone from the board, a site that
+        # wants its own sign-in left for the person (preflight.py).
+        found = await route(item.job.url, self.config.walled_sites)
+        if found.stop:
+            outcome = Outcome("blocked", found.words, reason=found.stop)
+            self._keep(item, site_of(found.url), outcome)
+            self.store.set_cost(item.job.id, 0.0)
+            return self._ended(item, site_of(found.url), outcome, {}, started, None, log)
         # A plugin helps where there is one. Every posting is tried.
-        plugin = plugin_for(item.job.url, self.plugins)
+        plugin = plugin_for(found.url, self.plugins)
         cv = self.config.cv.read_text(encoding="utf-8-sig")
-        job = replace(item.job, apply_url=plugin.form_url(item.job.url) if plugin else item.job.url)
+        job = replace(item.job, apply_url=plugin.form_url(found.url) if plugin else found.url)
         answers = self.store.answers_text()
         host = site_of(job.apply_url)
         account = self.store.account(host)
         email, provider = self.mail()
         guidance = _guidance(plugin, _mailboxes(always_plugins(self.plugins), provider, email))
-        started = time.monotonic()
         # One plain request first: a posting that has closed ends here in a second, with no browser and no AI call.
-        if await self._is_closed(item):
+        if await self._is_closed(found.url, item.job.apply_url or job.apply_url):
             outcome = Outcome("blocked", CLOSED_WORDS, reason="closed")
             self._keep(item, host, outcome)
             self.store.set_cost(item.job.id, 0.0)
             return self._ended(item, host, outcome, {}, started, plugin, log)
         mark = SPEND.mark()
         told = NOTE.set(note)
+        LIMITS.set(Limits(self.config.max_form_turns, self.config.max_form_tokens))
         # Counted before the wait for the engine, so that the engine is either already coming (waited for) or not started.
         self.browsers += 1
         try:
@@ -472,12 +482,12 @@ class Session:
         used = await self._record(item, host, outcome, mark)
         return self._ended(item, host, outcome, used, started, plugin, log)
 
-    async def _is_closed(self, item: Stored) -> bool:
+    async def _is_closed(self, listed: str, form: str) -> bool:
         """Whether the posting is clearly closed, by the address it was listed at and by the form's when that is on another
         vendor's site. False for anything else: the check never stops an application."""
-        urls = [item.job.url]
-        if vendor_of(site_of(item.job.apply_url)) != vendor_of(site_of(item.job.url)):
-            urls.append(item.job.apply_url)
+        urls = [listed]
+        if vendor_of(site_of(form)) != vendor_of(site_of(listed)):
+            urls.append(form)
         for url in urls:
             if await posting_is_closed(url):
                 return True

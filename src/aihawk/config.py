@@ -22,8 +22,9 @@ DEFAULT_QUICK_MODEL = "anthropic/claude-haiku-5-5"
 # Scores each posting against the CV.
 # Under a minute of typing: a short cover letter, and far more than any other answer needs.
 DEFAULT_MAX_TYPED_CHARS = 300
-# A fast typist's pace, about twice the browser's own (some 35 words a minute). 0 keeps the browser's.
-DEFAULT_TYPING_WPM = 80
+# 0 types every text at once, as fast as the page takes the keys. 10 to 140 types at that pace with a person's rhythm (the
+# browser's own is some 35 words a minute).
+DEFAULT_TYPING_WPM = 0
 MAX_TYPING_WPM = 140
 # A short field (a name, an email, a phone number, a link, a city) is typed this fast: what a person types every day, from
 # memory. 0 types it at typing_wpm.
@@ -35,6 +36,12 @@ DEFAULT_DECISION_MODEL = "anthropic/claude-haiku-5-5"
 DEFAULT_REVIEW_MINUTES = 15
 # How many browser windows apply at once, each to its own job. 1 applies to one job at a time.
 DEFAULT_MAX_BROWSERS = 5
+# The most one form may take of the model before it is left for the person: turns, and tokens sent in all.
+DEFAULT_MAX_FORM_TURNS = 25
+DEFAULT_MAX_FORM_TOKENS = 300_000
+# What is done with a site that wants its own sign-in before its form (Workday, Oracle, Y Combinator's Work at a Startup,
+# Wellfound, LinkedIn, Indeed): left for the person (needs_you), or tried like any other (try).
+WALLED_SITES = ("needs_you", "try")
 MAX_BROWSERS = 8
 MAX_REVIEW_MINUTES = 240
 
@@ -145,7 +152,7 @@ class Config:
     vision: bool | None = None
     # The longest text the browser is asked to type, in characters; 0 for no limit.
     max_typed_chars: int = DEFAULT_MAX_TYPED_CHARS
-    # How fast the browser types, in words a minute, with a person's rhythm; 0 for the browser's own pace.
+    # How fast the browser types, in words a minute, with a person's rhythm; 0 types at once.
     typing_wpm: int = DEFAULT_TYPING_WPM
     # How fast a short field is typed, in words a minute; 0 for typing_wpm.
     short_typing_wpm: int = DEFAULT_SHORT_TYPING_WPM
@@ -153,6 +160,11 @@ class Config:
     review_minutes: int = DEFAULT_REVIEW_MINUTES
     # How many browser windows apply at once, each to its own job.
     max_browsers: int = DEFAULT_MAX_BROWSERS
+    # The most one form may take of the model: turns, and tokens sent in all.
+    max_form_turns: int = DEFAULT_MAX_FORM_TURNS
+    max_form_tokens: int = DEFAULT_MAX_FORM_TOKENS
+    # A site that wants its own sign-in before its form: needs_you (not opened, listed for the person) or try.
+    walled_sites: str = "needs_you"
 
     @property
     def cv(self) -> Path:
@@ -286,7 +298,7 @@ def _typed(value: object) -> int:
     return value
 
 
-def _wpm(value: object, name: str = "typing_wpm", top: int = MAX_TYPING_WPM, zero: str = "the browser's own pace") -> int:
+def _wpm(value: object, name: str = "typing_wpm", top: int = MAX_TYPING_WPM, zero: str = "instant typing") -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not (value == 0 or 10 <= value <= top):
         raise ConfigError(f"{name} must be a whole number from 10 to {top} (0 for {zero}), not {value!r}")
     return value
@@ -302,6 +314,18 @@ def _browsers(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= MAX_BROWSERS):
         raise ConfigError(f"max_browsers must be a whole number from 1 to {MAX_BROWSERS} (1 applies to one job at a time), not {value!r}")
     return value
+
+
+def _whole(value: object, name: str, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (low <= value <= high):
+        raise ConfigError(f"{name} must be a whole number from {low:,} to {high:,}, not {value!r}")
+    return value
+
+
+def _walled(value: object) -> str:
+    if value not in WALLED_SITES:
+        raise ConfigError(f"walled_sites must be one of {', '.join(WALLED_SITES)}, not {value!r}")
+    return str(value)
 
 
 def _vision(value: object) -> bool | None:
@@ -449,6 +473,9 @@ def load_config(workspace: Path) -> Config:
         max_typed_chars=_typed(raw.get("max_typed_chars", DEFAULT_MAX_TYPED_CHARS)),
         typing_wpm=_wpm(raw.get("typing_wpm", DEFAULT_TYPING_WPM)),
         short_typing_wpm=_wpm(raw.get("short_typing_wpm", DEFAULT_SHORT_TYPING_WPM), "short_typing_wpm", MAX_SHORT_TYPING_WPM, "typing_wpm"),
+        max_form_turns=_whole(raw.get("max_form_turns", DEFAULT_MAX_FORM_TURNS), "max_form_turns", 5, 500),
+        max_form_tokens=_whole(raw.get("max_form_tokens", DEFAULT_MAX_FORM_TOKENS), "max_form_tokens", 20_000, 20_000_000),
+        walled_sites=_walled(raw.get("walled_sites", "needs_you")),
         max_browsers=_browsers(raw.get("max_browsers", DEFAULT_MAX_BROWSERS)),
         review_minutes=_review(raw.get("review_minutes", DEFAULT_REVIEW_MINUTES)),
         filters=Filters(

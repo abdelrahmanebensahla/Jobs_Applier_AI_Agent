@@ -3402,7 +3402,7 @@ def test_a_form_left_unanswered_leaves_the_screen_with_whatever_was_open_over_it
 
     async def run() -> None:
         app = scripted_app(home, resume)
-        reviewing_apply(app, said, wait_s=1.0)
+        reviewing_apply(app, said, wait_s=3.0)
         async with app.run_test(size=(140, 40)) as pilot:
             await settle(pilot, app)
             await pilot.press("space", "a")
