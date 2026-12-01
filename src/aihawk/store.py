@@ -109,6 +109,18 @@ CREATE TABLE IF NOT EXISTS resume_variants (
 )
 """
 
+# The note drafted for each application sent, to the recruiter or hiring manager: the contact the posting names (empty when it
+# names no one), the note, and the model that wrote it. One row per job, the latest. AIHawk never sends it: see outreach.py.
+OUTREACH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS outreach (
+    job_id TEXT PRIMARY KEY,
+    contact TEXT NOT NULL,
+    note TEXT NOT NULL,
+    model TEXT NOT NULL,
+    at TEXT NOT NULL
+)
+"""
+
 ANSWERS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS answers (
     name TEXT PRIMARY KEY,
@@ -145,7 +157,7 @@ SENT_WORDS = {
 LEXICAL_SHARE = 0.5
 # A spreadsheet runs a cell that starts like a formula; such a cell is written as text.
 FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
-COLUMNS = ("When", "Company", "Role", "Status", "What the page said", "Posting", "Final address", "Screenshot", "What was filled", "Page text")
+COLUMNS = ("When", "Company", "Role", "Status", "What the page said", "Outreach draft (not sent)", "Posting", "Final address", "Screenshot", "What was filled", "Page text")
 
 
 @dataclass(frozen=True)
@@ -197,6 +209,8 @@ class Sent:
     cost: float | None = None
     # Why it was not sent, in one word: see apply.py.
     reason: str = ""
+    # The note drafted for the recruiter, for the person to send: see outreach.py. Empty when there is none.
+    outreach: str = ""
 
 
 @dataclass(frozen=True)
@@ -236,7 +250,7 @@ def write_applied(path: Path, sent: list[Sent]) -> None:
         writer = csv.writer(out)
         writer.writerow(COLUMNS)
         for item in sent:
-            cells = (item.when, item.job.company, item.job.title, sent_word(item), said(item), item.job.url, item.proof.url, item.proof.screenshot, item.note, item.proof.text)
+            cells = (item.when, item.job.company, item.job.title, sent_word(item), said(item), item.outreach, item.job.url, item.proof.url, item.proof.screenshot, item.note, item.proof.text)
             writer.writerow(inert(cell) for cell in cells)
     os.replace(temp, path)
 
@@ -267,6 +281,7 @@ class Store:
         self._db.execute(FIT_SCHEMA)
         self._db.execute(VARIANTS_SCHEMA)
         self._db.execute(USAGE_SCHEMA)
+        self._db.execute(OUTREACH_SCHEMA)
         self._db.execute("CREATE INDEX IF NOT EXISTS resume_variants_job ON resume_variants (job_id)")
         # A store from before the cost was kept gets the column; the rows keep their nulls.
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
@@ -407,8 +422,28 @@ class Store:
     def sent(self) -> list[Sent]:
         """Every job tried, the newest first."""
         marks = ",".join("?" * len(SENT_WORDS))
-        rows = self._db.execute(f"SELECT * FROM jobs WHERE status IN ({marks}) ORDER BY COALESCE(sent_at, updated) DESC", tuple(SENT_WORDS)).fetchall()
-        return [Sent(self._job(row), row["status"], row["note"] or "", row["sent_at"] or row["updated"], self._proof(row), row["cost"], row["reason"] or "") for row in rows]
+        rows = self._db.execute(
+            f"SELECT jobs.*, outreach.note AS outreach FROM jobs LEFT JOIN outreach ON outreach.job_id = jobs.id"
+            f" WHERE status IN ({marks}) ORDER BY COALESCE(sent_at, updated) DESC", tuple(SENT_WORDS)).fetchall()
+        return [
+            Sent(self._job(row), row["status"], row["note"] or "", row["sent_at"] or row["updated"], self._proof(row), row["cost"], row["reason"] or "",
+                 row["outreach"] or "")
+            for row in rows
+        ]
+
+    def set_outreach(self, job_id: str, contact: str, note: str, model: str) -> None:
+        """The note drafted for this job's recruiter, in place of any before it."""
+        self._db.execute(
+            "INSERT INTO outreach (job_id, contact, note, model, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(job_id) DO UPDATE SET"
+            " contact = excluded.contact, note = excluded.note, model = excluded.model, at = excluded.at",
+            (job_id, contact, note, model, _now()),
+        )
+        self._db.commit()
+
+    def outreach(self, job_id: str) -> str:
+        """The note drafted for this job's recruiter, or empty."""
+        row = self._db.execute("SELECT note FROM outreach WHERE job_id = ?", (job_id,)).fetchone()
+        return row["note"] if row else ""
 
     @staticmethod
     def _proof(row: sqlite3.Row) -> Proof:

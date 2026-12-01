@@ -288,6 +288,11 @@ def clipped(text: str, width: int) -> Text:
     return cell
 
 
+# Above the note drafted for the recruiter, in an application's details.
+OUTREACH_HEADING = "Note to the recruiter, drafted for you to send (AIHawk never sends it, press c to copy)"
+NO_OUTREACH = "No note to the recruiter was drafted for this one: the model gave no usable answer."
+
+
 # The sent list's status column: the longest of the words that fit, the rest is in the details.
 STATUS_WIDTH = 28
 
@@ -354,7 +359,7 @@ class UsageView(ModalScreen[None]):
 
 
 class SentDetails(ModalScreen[None]):
-    BINDINGS: ClassVar = [Binding("escape,enter,q", "close", "Back")]
+    BINDINGS: ClassVar = [Binding("escape,enter,q", "close", "Back"), Binding("c", "copy", "Copy note")]
 
     def __init__(self, item: Sent) -> None:
         super().__init__()
@@ -376,12 +381,24 @@ class SentDetails(ModalScreen[None]):
             lines.append(item.note)
         if item.cost is not None:
             lines.append(f"Cost: {money(item.cost)}")
+        if item.outreach:
+            # Drafted for the person to send, never sent by AIHawk: it is also in applied.csv.
+            lines += ["", f"{OUTREACH_HEADING}:", "", item.outreach]
+        elif sent:
+            lines += ["", NO_OUTREACH]
         with Vertical(id="dialog"):
             yield Static(Text(item.job.title), id="question")
             yield Static(Text(" · ".join(part for part in (item.job.company, item.job.location) if part)), classes="hint")
             with VerticalScroll(id="summary"):
                 yield Static(Text("\n".join(lines)))
             yield Footer()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        return bool(self.item.outreach) if action == "copy" else True
+
+    def action_copy(self) -> None:
+        self.app.copy_to_clipboard(self.item.outreach)
+        self.notify("Note copied. AIHawk does not send it: paste it into your email or LinkedIn.")
 
     def action_close(self) -> None:
         self.dismiss(None)

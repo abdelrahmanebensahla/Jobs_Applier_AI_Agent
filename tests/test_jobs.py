@@ -372,6 +372,7 @@ def test_applied_csv_has_the_columns_and_a_page_cannot_make_a_formula_of_a_cell(
         "'+1 Engineer",
         "sent and confirmed",
         "'@cmd evidence",
+        "",
         "https://u",
         "https://u/thanks",
         "/shots/h.png",
