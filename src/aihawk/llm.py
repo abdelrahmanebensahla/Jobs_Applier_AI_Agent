@@ -284,15 +284,48 @@ def make_client(config: Config) -> Gateway:
     return Gateway(config)
 
 
+def sees_pictures(model: str, setting: bool | None = None) -> bool:
+    """Whether `model` is shown pictures of the page: as the setting says, else as LiteLLM knows the model. A model LiteLLM does
+    not know, such as most local ones, reads text only: a text-only run works on any model, a picture sent to one that reads none
+    does not."""
+    if setting is not None:
+        return setting
+    try:
+        import litellm
+
+        return bool(litellm.supports_vision(model))
+    except Exception:  # noqa: BLE001  An unknown model is a text-only one.
+        return False
+
+
+# The models whose endpoint refused a JSON schema for the answer (DeepSeek takes only a JSON object): asked for JSON with the schema
+# in the instructions from then on, so that each refusal is paid once.
+PLAIN_JSON: set[str] = set()
+_SCHEMA_REFUSED = re.compile(r"response_format|json_schema|json schema|structured output", re.IGNORECASE)
+
+
+def _json_instead(error: Exception) -> bool:
+    """Whether the endpoint refused the request for the JSON schema it asked the answer to follow."""
+    return isinstance(error, BadRequestError) and bool(_SCHEMA_REFUSED.search(f"{error} {refusal_in_words(error)}"))
+
+
 async def structured(client: Gateway, model: str, system: str, user: str, name: str, schema: dict[str, Any]) -> dict[str, Any]:
     """One answer that follows `schema`. A reply that is not that JSON raises: nothing is guessed from it. A model that wraps the
     JSON in a code fence, as some local ones do, is read without it."""
-    response = await chat(
-        client,
-        model=model,
-        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-        response_format={"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}},
-    )
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    response = None
+    if model not in PLAIN_JSON:
+        try:
+            response = await chat(
+                client, model=model, messages=messages, response_format={"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}
+            )
+        except BadRequestError as error:
+            if not _json_instead(error):
+                raise
+            PLAIN_JSON.add(model)
+    if response is None:
+        told = f"{system}\n\nAnswer with one JSON object, and nothing else, that follows this JSON schema:\n{json.dumps(schema)}"
+        response = await chat(client, model=model, messages=[{"role": "system", "content": told}, messages[1]], response_format={"type": "json_object"})
     SPEND.note(model, getattr(response, "usage", None))
     content = response.choices[0].message.content
     if not content:

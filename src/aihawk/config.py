@@ -125,6 +125,8 @@ class Config:
     filters: Filters = field(default_factory=Filters)
     # A provider's address, for a model served somewhere other than its default: {"ollama": "http://192.168.1.20:11434"}.
     api_base: dict[str, str] = field(default_factory=dict)
+    # Whether the forms model is shown pictures of the page: auto (as LiteLLM knows the model), or True or False to say so.
+    vision: bool | None = None
 
     @property
     def cv(self) -> Path:
@@ -232,6 +234,18 @@ def _model(value: object, default: str, name: str) -> str:
     if any(router in model.lower() for router in ROUTERS):
         raise ConfigError(f"{name}: {model} goes through a model router. Name the provider directly, such as anthropic/..., openai/... or ollama/...")
     return model
+
+
+def _vision(value: object) -> bool | None:
+    """auto (or nothing) asks LiteLLM; YAML reads on, yes and true as True, and off, no and false as False."""
+    if value is None or (isinstance(value, str) and value.strip().lower() in ("", "auto")):
+        return None
+    if isinstance(value, bool):
+        return value
+    words = {"on": True, "yes": True, "true": True, "off": False, "no": False, "false": False}
+    if isinstance(value, str) and value.strip().lower() in words:
+        return words[value.strip().lower()]
+    raise ConfigError(f"vision must be auto, on or off, not {value!r}")
 
 
 def _bases(value: object) -> dict[str, str]:
@@ -363,6 +377,7 @@ def load_config(workspace: Path) -> Config:
         quick_model=_model(raw.get("quick_model"), DEFAULT_QUICK_MODEL, "quick_model"),
         decision_model=_model(raw.get("decision_model"), DEFAULT_DECISION_MODEL, "decision_model"),
         api_base=_bases(raw.get("api_base")),
+        vision=_vision(raw.get("vision")),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),

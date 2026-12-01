@@ -1240,3 +1240,64 @@ def test_the_trace_says_the_wait_in_two_lines_and_not_every_poll(tmp_path: Path)
     assert server.named("browser_status") == 3
     assert [line for line in lines if "browser_status" in line] == []
     assert len([line for line in lines if "typing" in line and "-> " not in line and "<- " not in line]) == 2
+
+
+# A forms model that reads no pictures: the page as text, and nothing else changes.
+
+TOOLS = [
+    {"type": "function", "function": {"name": name, "description": name, "parameters": {"type": "object", "properties": {}}}}
+    for name in ("browser_snapshot", "browser_click", "browser_click_at", "browser_take_screenshot", "browser_watch")
+]
+
+
+def test_a_model_that_reads_no_pictures_is_not_given_the_tools_that_take_one_and_is_told_how_to_do_without() -> None:
+    model = ScriptedModel(ready())
+    asyncio.run(fill_form(PageAtAPoint(SUBMIT), TOOLS, model, "m", "brief", pictures=False))  # type: ignore[arg-type]
+    names = [tool["function"]["name"] for tool in model.requests[0]["tools"]]
+    assert "browser_take_screenshot" not in names and "browser_watch" not in names
+    assert {"browser_snapshot", "browser_click", "browser_click_at", "finish_form"} <= set(names)
+    assert apply_module.TEXT_ONLY in model.requests[0]["messages"][0]["content"]
+
+
+def test_a_picture_another_tool_answers_with_becomes_a_note_and_never_reaches_a_text_only_model() -> None:
+    model = ScriptedModel([tool_call("browser_click_at", x=1, y=2)], ready())
+    asyncio.run(fill_form(PageAtAPoint(SUBMIT), TOOLS, model, "m", "brief", pictures=False))  # type: ignore[arg-type]
+    messages = model.requests[1]["messages"]
+    assert not any(isinstance(m.get("content"), list) for m in messages)
+    assert "base64" not in json.dumps(messages)
+    answer = next(m for m in messages if m.get("role") == "tool")
+    assert answer["content"] == apply_module.NO_PICTURE
+
+
+def test_a_model_that_reads_pictures_keeps_every_tool_and_the_rules_as_they_were() -> None:
+    model = ScriptedModel(ready())
+    asyncio.run(fill_form(PageAtAPoint(SUBMIT), TOOLS, model, "m", "brief"))  # type: ignore[arg-type]
+    assert "browser_take_screenshot" in [tool["function"]["name"] for tool in model.requests[0]["tools"]]
+    assert apply_module.TEXT_ONLY not in model.requests[0]["messages"][0]["content"]
+
+
+def test_the_choice_reaches_the_form_from_apply_to_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[bool] = []
+
+    async def fake_run(*args: Any, **_: Any) -> Outcome:
+        seen.append(args[-1])
+        return Outcome("blocked", "x")
+
+    @asynccontextmanager
+    async def fake_server(*_: Any) -> AsyncIterator[Any]:
+        browser = ScriptedBrowser()
+        browser.list_tools = lambda: _listed()  # type: ignore[attr-defined]
+        yield browser, ""
+
+    async def _listed() -> Any:
+        return SimpleNamespace(tools=[])
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(apply_module, "run_on_page", fake_run)
+    monkeypatch.setattr(apply_module, "_server", fake_server)
+    monkeypatch.setattr(apply_module, "_open_browser", nothing)
+    monkeypatch.setattr(apply_module, "browser_blockers", lambda *_: [])
+    asyncio.run(apply_to_job(None, "deepseek/deepseek-chat", JOB, "cv", "", tmp_path / "cv.pdf", tmp_path, tmp_path, pictures=False))  # type: ignore[arg-type]
+    assert seen == [False]

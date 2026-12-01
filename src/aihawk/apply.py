@@ -290,9 +290,27 @@ class Report:
     stuck: dict[str, Any] | None = None
 
 
-def instructions(guidance: str, page_rules: str = "") -> str:
-    """The rules, how the browser server says to drive a page, then what a plugin says about this site. The rules win."""
+# The tools that answer with a picture of the page, which a model that reads no images is not given.
+PICTURE_TOOLS = frozenset({"browser_take_screenshot", "browser_watch"})
+NO_PICTURE = "No picture: this model reads text only. Read the page with browser_snapshot, or browser_read_html for the form."
+TEXT_ONLY = """\
+You read text only: no screenshot or picture of the page reaches you, and the tools that take one are not yours. Wherever
+the rules or the instructions below say to look at the page or take a screenshot, read it with browser_snapshot (its
+elements, their roles, names and states) or browser_read_html with mode form instead, and check what an action did by
+reading the page again, never by assuming it worked.
+- A custom dropdown or combobox that is not a <select>: click it, read the page again to find the options it opened, click
+  the one that fits, then read the field again to check its value. Typing into it and pressing Enter is the fallback.
+- A field you cannot place by its label: find it with browser_evaluate, by its label's text, its name or its aria-label.
+- After an upload, read the page again for the file's name beside the field: that is the only sign it took.
+- A captcha, a puzzle or anything that only a picture explains is not for you: call finish_form with status blocked."""
+
+
+def instructions(guidance: str, page_rules: str = "", pictures: bool = True) -> str:
+    """The rules, how the browser server says to drive a page, then what a plugin says about this site. The rules win. A model
+    that reads no pictures is told how to do without them, after the server's own way of driving the page."""
     text = f"{SYSTEM}\n\nHow to drive the page:\n\n{page_rules}" if page_rules else SYSTEM
+    if not pictures:
+        text = f"{text}\n\n{TEXT_ONLY}"
     if not guidance:
         return text
     return f"{text}\n\nAbout this site. Where this differs from the rules above, the rules above win:\n\n{guidance}"
@@ -467,10 +485,15 @@ async def _not_one(session: Browser, selector: str) -> str:
     return f"{selector} matches {count} elements on this page, and a click sends only the first. Name the one control that sends the form, then call finish_form again."
 
 
-async def fill_form(session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, guidance: str = "", page_rules: str = "") -> Report:
+async def fill_form(
+    session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, guidance: str = "", page_rules: str = "", pictures: bool = True,
+) -> Report:
     """The model works on the open page until it calls finish_form; returns how it ended. There is no limit on steps:
-    a form takes the steps it needs, and the watch ends a run that goes nowhere."""
-    messages: list[Any] = [{"role": "system", "content": instructions(guidance, page_rules)}, {"role": "user", "content": brief}]
+    a form takes the steps it needs, and the watch ends a run that goes nowhere. With `pictures` False the model reads the page
+    as text alone: it is not given the tools that take a picture, and a picture any other tool answers with is not sent."""
+    messages: list[Any] = [{"role": "system", "content": instructions(guidance, page_rules, pictures)}, {"role": "user", "content": brief}]
+    if not pictures:
+        tools = [tool for tool in tools if tool["function"]["name"] not in PICTURE_TOOLS]
     watch = _Watch()
     while True:
         response = await patiently(lambda: chat(client, model=model, messages=messages, tools=[*tools, FINISH_TOOL]))
@@ -508,10 +531,14 @@ async def fill_form(session: Browser, tools: list[dict[str, Any]], client: Gatew
             if name == "browser_navigate" and watch.in_mailbox and not _is_mailbox(await _address_now(session)):
                 # The mailbox sent the browser to its sign-in page: that is the person's to do, once.
                 return _blocked(MAIL_NOT_SIGNED_IN, MAILBOX_SIGNED_OUT, watch.turns)
-            pictures = _images(result)
-            seen += pictures
-            messages.append({"role": "tool", "tool_call_id": call.id, "content": tool_text(result) or "Done: what it shows comes next."})
-            watch.saw(name, arguments, tool_text(result), "".join(part["image_url"]["url"] for part in pictures))
+            shown = _images(result)
+            answer = tool_text(result)
+            if pictures:
+                seen += shown
+            elif shown and not answer:
+                answer = NO_PICTURE
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": answer or ("Done: what it shows comes next." if pictures else "Done.")})
+            watch.saw(name, arguments, tool_text(result), "".join(part["image_url"]["url"] for part in shown))
         _trim_readings(messages)
         why, warning = await watch.after(client, model)
         if why:
@@ -753,6 +780,7 @@ async def run_on_page(
     guidance: str = "",
     page_rules: str = "",
     account: tuple[str, str] | None = None,
+    pictures: bool = True,
 ) -> Outcome:
     brief = (
         f"The form: {job.apply_url}\nThe job: {job.title} at {job.company}\nThe CV file to upload: {cv_file}\n"
@@ -765,7 +793,7 @@ async def run_on_page(
         traced = _Traced(session, shot.parent.parent / "trace.log", _secrets_in(answers))
         traced.note(f"== {job.company}: {job.title} at {job.apply_url}{' (dry run)' if trial else ''}")
         session = traced
-    report = await fill_form(session, tools, client, model, brief, guidance, page_rules)
+    report = await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures)
     if tracing:
         traced.note(f"== finish_form: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
     if report.status != "ready" or not report.submit_selector:
@@ -786,7 +814,7 @@ async def run_on_page(
             "details, or a qualification, licence, clearance or past employer that the CV and the answers do not give ends the form "
             "as blocked, with that field named; any other field is worked out."
         )
-        again = await fill_form(session, tools, client, model, refusal, guidance, page_rules)
+        again = await fill_form(session, tools, client, model, refusal, guidance, page_rules, pictures)
         report = replace(again, steps=report.steps + again.steps, made_account=report.made_account or again.made_account)
         if tracing:
             traced.note(f"== finish_form again: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
@@ -928,6 +956,7 @@ async def apply_to_job(
     profile: Path,
     guidance: str = "",
     account: tuple[str, str] | None = None,
+    pictures: bool = True,
 ) -> Outcome:
     """Open the browser on the person's profile, fill the job's form and send it: the person's selection and Enter came before."""
     # Without the profile: the application before this one closed the browser a moment ago, and its lock may not be gone yet. The
@@ -947,7 +976,7 @@ async def apply_to_job(
             navigated = await session.call_tool("browser_navigate", {"url": job.apply_url})
             if navigated.isError:
                 return Outcome("blocked", f"the form did not load: {tool_text(navigated)}", reason=FORM_NOT_LOADED)
-            return await run_on_page(session, tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account)
+            return await run_on_page(session, tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account, pictures)
         finally:
             await session.call_tool("browser_close", {})
 
