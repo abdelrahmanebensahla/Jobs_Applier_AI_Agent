@@ -16,6 +16,7 @@ from mcp.client.stdio import stdio_client
 
 from aihawk.apply import _open_browser, _server, apply_to_job, server_parameters
 from aihawk.database import Job
+from aihawk.form_tools import FORM_TOOLS
 from fakes import ScriptedModel, tool_call
 
 pytestmark = pytest.mark.browser
@@ -259,6 +260,8 @@ def test_the_newest_server_still_has_what_aihawk_calls(tmp_path: Path) -> None:
             assert {"expression"} <= set(tools["browser_evaluate"].inputSchema["properties"])
             assert {"url"} <= set(tools["browser_navigate"].inputSchema["properties"])
             assert {"profile"} <= set(tools["browser_open"].inputSchema["properties"])
+            # Every tool the form filler is given (aihawk.form_tools): one the server dropped would be left out silently.
+            assert set(FORM_TOOLS) <= set(tools)
             assert started.instructions
 
     asyncio.run(check())
