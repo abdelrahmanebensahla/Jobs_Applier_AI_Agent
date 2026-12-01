@@ -327,30 +327,86 @@ class Session:
         return variant
 
     async def send(
-        self, items: list[Stored], log: Log, begin: Callable[[int, int, Stored], None], done: Callable[[Stored, Outcome], None],
-        note: Callable[[str], None] | None = None, review: Reviewer | None = None,
+        self, items: list[Stored], log: Log, begin: Callable[[int, int, Stored, int], None], done: Callable[[Stored, Outcome], None],
+        note: Callable[[Stored, str], None] | None = None, review: Reviewer | None = None,
     ) -> list[tuple[Stored, Outcome]]:
-        """Send each application once; each with what came of it. `begin` is told which one starts, of how many, and `done`
-        what came of each when it ends. `note` is told what an application waits for: a line, and an empty one when it is working again.
-        `review` is shown each filled form before its send click, unless review_minutes is 0."""
-        results = []
-        for number, item in enumerate(items, 1):
-            begin(number, len(items), item)
-            outcome = await self.apply(item, log, note, review)
-            results.append((item, outcome))
-            done(item, outcome)
-            if outcome.reason in ACCOUNT_CAUSES:
-                # The account or the key stopped it: every application after this one would fail the same way, after the
-                # browser opened for nothing.
-                break
+        """Send each application once, up to max_browsers at a time, each window on its own job; each with what came of it, in the
+        order they ended. `begin` is told which one starts, of how many, and in which window (from 0), and `done` what came of each
+        when it ends. `note` is told what an application waits for: a line, and an empty one when it is working again. `review` is
+        shown each filled form before its send click, unless review_minutes is 0. A window takes the best job left that no other
+        window's site rules out (see room_for). An account or key that stops one stops the rest from starting."""
+        width = self.windows_for(len(items))
+        if width > 1:
+            await asyncio.to_thread(self.copy_profiles, width)
+        pending = list(items)
+        free = list(range(width))
+        running: dict[asyncio.Task[Outcome], tuple[int, Stored]] = {}
+        results: list[tuple[Stored, Outcome]] = []
+        # With no engine here yet, the first window brings it alone: two at once would each start the same download.
+        alone = not self.engine_here()
+        started = 0
+        try:
+            while pending or running:
+                while free and pending and not (alone and running):
+                    item = next((item for item in pending if room_for(item, [other for _, other in running.values()])), None)
+                    if item is None:
+                        break
+                    pending.remove(item)
+                    window = free.pop(0)
+                    started += 1
+                    begin(started, len(items), item, window)
+                    told = (lambda line, item=item: note(item, line)) if note else None
+                    running[asyncio.create_task(self.apply(item, log, told, review, window))] = (window, item)
+                ended, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+                for task in ended:
+                    window, item = running.pop(task)
+                    free.append(window)
+                    outcome = task.result()
+                    results.append((item, outcome))
+                    done(item, outcome)
+                    alone = False
+                    if outcome.reason in ACCOUNT_CAUSES:
+                        # The account or the key stopped it: every application after this one would fail the same way, after the
+                        # browser opened for nothing. The ones already open finish.
+                        pending.clear()
+        finally:
+            for task in running:
+                task.cancel()
+            if running:
+                await asyncio.gather(*running, return_exceptions=True)
         return results
 
-    async def apply(self, item: Stored, log: Log, note: Callable[[str], None] | None = None, review: Reviewer | None = None) -> Outcome:
+    def windows_for(self, count: int) -> int:
+        """How many windows a batch of `count` opens: max_browsers, no more than there are jobs, and no more than the free memory
+        holds, at about WINDOW_MB each. Always one at least."""
+        width = min(self.config.max_browsers, count)
+        if (free := free_memory_mb()) is not None:
+            width = min(width, free // WINDOW_MB)
+        return max(width, 1)
+
+    def copy_profiles(self, width: int) -> None:
+        """The person's browser profile, copied for each window after the first, fresh for this batch: its sign-ins (the mailbox
+        above all) reach every window. A sign-in a window makes stays in its copy until the next batch; a site's account is kept
+        with its password and signed in again."""
+        main = self.config.browser_profile
+        for window in range(1, width):
+            copy = self.config.window_profile(window)
+            shutil.rmtree(copy, ignore_errors=True)
+            if main.is_dir():
+                shutil.copytree(main, copy, ignore=shutil.ignore_patterns(*PROFILE_SKIPPED), dirs_exist_ok=True)
+            else:
+                copy.mkdir(parents=True, exist_ok=True)
+
+    async def apply(
+        self, item: Stored, log: Log, note: Callable[[str], None] | None = None, review: Reviewer | None = None, window: int = 0,
+    ) -> Outcome:
         """One application (see _apply), its model calls counted under application and the job."""
         with staged("application", item.job.id):
-            return await self._apply(item, log, note, review)
+            return await self._apply(item, log, note, review, window)
 
-    async def _apply(self, item: Stored, log: Log, note: Callable[[str], None] | None = None, review: Reviewer | None = None) -> Outcome:
+    async def _apply(
+        self, item: Stored, log: Log, note: Callable[[str], None] | None = None, review: Reviewer | None = None, window: int = 0,
+    ) -> Outcome:
         """Fill and send one application, once. What the page said is kept with it, and applied.csv is written."""
         if item.status in SUBMITTED:
             raise ConfigError(f"{item.job.company}: already sent, and not sent twice")
@@ -378,7 +434,7 @@ class Session:
             await self.engine_coming(note)
             cv_file = self._cv_for(item)
             outcome = await apply_to_job(
-                self.client, self.config.model, job, cv, answers, cv_file, self.config.data_dir, self.config.browser_profile, guidance, account,
+                self.client, self.config.model, job, cv, answers, cv_file, self.config.data_dir, self.config.window_profile(window), guidance, account,
                 sees_pictures(self.config.model, self.config.vision), self.config.max_typed_chars, self.config.typing_wpm, self.config.short_typing_wpm,
                 review, self.config.review_minutes)
         except Exception as error:
@@ -434,6 +490,38 @@ class Session:
             self.store.set_account(host, email)
         self.store.set_status(item.job.id, outcome.status, outcome.summary, outcome.reason)
         self.store.set_proof(item.job.id, outcome.proof)
+
+
+# At most this many windows on one application site's vendor at once (Greenhouse, Lever, Workday...), and one for any one
+# company: a code a site mails is then told apart by its company, and a site does not see a burst of forms from one person.
+PER_VENDOR = 2
+# About what one browser window takes in memory, in MB: a batch opens fewer windows when the computer has less free.
+WINDOW_MB = 700
+# What a window's copy of the profile leaves out: the lock of the browser that holds the original, and caches it rebuilds.
+PROFILE_SKIPPED = ("parent.lock", "lock", ".parentlock", "cache2", "startupCache", "crashes", "minidumps")
+
+
+def room_for(item: Stored, running: list[Stored]) -> bool:
+    """Whether `item` can start beside the applications `running`: none of them for its company or on its company's own site,
+    and fewer than PER_VENDOR on its vendor's. A site no vendor is known for is the company's own."""
+    def company(stored: Stored) -> str:
+        return " ".join(stored.job.company.lower().split())
+
+    host = site_of(item.job.url)
+    vendor = vendor_of(host)
+    if any(company(other) == company(item) or site_of(other.job.url) == host and vendor == "other" for other in running):
+        return False
+    return vendor == "other" or sum(vendor_of(site_of(other.job.url)) == vendor for other in running) < PER_VENDOR
+
+
+def free_memory_mb() -> int | None:
+    """The memory free for new programs, in MB; None when it cannot be told, and the batch opens max_browsers."""
+    try:
+        import psutil
+
+        return int(psutil.virtual_memory().available // (1024 * 1024))
+    except Exception:  # noqa: BLE001  psutil is not a dependency: without it, the setting alone decides.
+        return None
 
 
 def _words_for(error: Exception) -> str:

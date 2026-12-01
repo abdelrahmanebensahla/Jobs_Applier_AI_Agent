@@ -69,6 +69,12 @@ PAGE = 50
 AHEAD = 200
 RESUME_QUESTION = "Where is your resume?"
 RESUME_PLACEHOLDER = "Drag your resume file into this window, or type where it is"
+# What a window of the batch is doing, in its line of the panel.
+FILLING = "filling the form"
+WAITING_FOR_REVIEW = "filled, waiting for you to read it"
+IN_REVIEW = "filled: read it, then Enter sends, c changes, s skips"
+SENDING = "sending"
+
 MAIL_QUESTION = "Some job sites email a code to confirm it is you. Which email do you apply with?"
 MAIL_CODE_QUESTION = "A site sent a code to your email. Which email is it, so AIHawk can read it?"
 MAIL_HINT = "AIHawk opens that inbox in its browser only to read those codes · Enter · Esc later"
@@ -151,6 +157,7 @@ class AIHawk(App[None]):
     #count { width: auto; padding: 0 1; }
     #jobs { height: 1fr; }
     #no-key { height: 1fr; content-align: center middle; text-align: center; padding: 0 2; }
+    #windows { height: auto; max-height: 10; border-top: solid $primary; padding: 0 1; display: none; }
     #log { height: 4; border-top: solid $primary; padding: 0 1; scrollbar-size-vertical: 0; }
     ModalScreen { align: center middle; background: $background 60%; }
     #dialog { width: 80%; max-width: 100; height: auto; max-height: 85%; padding: 1 2; background: $surface; border: thick $primary; }
@@ -224,7 +231,11 @@ class AIHawk(App[None]):
         self.mail_asked = False
         # Why the key is being asked for again, for the question to say; and whether the start stopped for want of one.
         self.key_problem = ""
-        self.sending = ""
+        # The batch being sent: each window's job and what it is doing; how many jobs it holds, and how many have ended.
+        self.windows: dict[int, tuple[Stored, str]] = {}
+        self.batch = (0, 0)
+        # One filled form is read at a time; the windows behind it wait their turn.
+        self.reviewing = asyncio.Lock()
         self.waiting_for_key = False
         self.restart = False
         self.columns_for = 0
@@ -239,6 +250,7 @@ class AIHawk(App[None]):
             yield Static("AIHawk", id="heading", markup=False)
             yield Static("", id="count", markup=False)
         yield Pages(id="jobs", cursor_type="row", zebra_stripes=True)
+        yield Static("", id="windows", markup=False)
         yield Static(NO_KEY, id="no-key", markup=False)
         # min_width=1: RichLog wraps at 78 columns by default, under its own scrollbar, so the last words were hidden.
         yield Said(id="log", wrap=True, min_width=1, markup=False)
@@ -1184,26 +1196,53 @@ class AIHawk(App[None]):
         parts = [f"{count} {words}" for count, words in counts if count]
         return f"{', '.join(parts)}. Press s to see {'why' if len(parts) > 1 or not sent else 'them'}."
 
-    def started(self, number: int, total: int, item: Stored) -> None:
-        """The line while a batch is sent: which one it is on, and that the person can watch the browser. It changes in place."""
-        self.sending = f"Sending {number} of {total}: {item.job.company}. A few minutes each; you can watch the browser."
-        self.say(self.sending, again=True)
+    def started(self, number: int, total: int, item: Stored, window: int) -> None:
+        """A window took a job: the panel over the log shows it, with what it is doing."""
+        self.batch = (total, self.batch[1])
+        self.windows[window] = (item, FILLING)
+        self.show_windows()
 
-    def waiting_note(self, line: str) -> None:
-        """What an application waits for, in the line of the batch: the service asked it to slow down, or the browser is coming.
-        An empty line is the work going on again."""
-        self.say(line or self.sending, again=True)
+    def waiting_note(self, item: Stored, line: str) -> None:
+        """What an application waits for, in its window's line: the service asked it to slow down, or the browser is coming. An
+        empty line is the work going on again."""
+        self.window_doing(item.job.id, line or FILLING)
+
+    def window_doing(self, job_id: str, doing: str) -> None:
+        for window, (item, _) in self.windows.items():
+            if item.job.id == job_id:
+                self.windows[window] = (item, doing)
+        self.show_windows()
+
+    def show_windows(self) -> None:
+        """The panel of the batch: how far it is, then a line for each open window, with its job and what it is doing."""
+        panel = self.query_one("#windows", Static)
+        total, done = self.batch
+        if not total:
+            panel.display = False
+            return
+        many = len(self.windows) != 1
+        head = (
+            f"Sending {total} application{'' if total == 1 else 's'}: {done} done, {len(self.windows)} window{'s' if many else ''} open. "
+            "A few minutes each; you can watch the browser."
+        )
+        lines = [head, *(f"{window + 1}  {clipped(item.job.company, 40).plain}: {doing}" for window, (item, doing) in sorted(self.windows.items()))]
+        panel.update("\n".join(lines))
+        panel.display = True
 
     def ended(self, item: Stored, outcome: Outcome) -> None:
         """What came of one application, in a line, and the list's sign for it."""
+        total, done = self.batch
+        self.batch = (total, done + 1)
+        self.windows = {window: entry for window, entry in self.windows.items() if entry[0].job.id != item.job.id}
+        self.show_windows()
         self.refresh_jobs()
         company = clipped(item.job.company, 40).plain
         if outcome.status in SUBMITTED:
             evidence = " ".join(outcome.proof.evidence.split())
             tail = f" {evidence[:100]}{'…' if len(evidence) > 100 else ''}" if evidence else ""
-            self.say(f"{company}: {SENT_WORDS[outcome.status]}.{tail}", replace=True)
+            self.say(f"{company}: {SENT_WORDS[outcome.status]}.{tail}")
         else:
-            self.say(f"{company}: not sent, {why_not_sent(outcome.reason) or 'something went wrong'}.", replace=True)
+            self.say(f"{company}: not sent, {why_not_sent(outcome.reason) or 'something went wrong'}.")
 
     async def send(self, items: list[Stored]) -> list[tuple[Stored, Outcome]]:
         """The applications, each with what came of it; a failure is said on the screen, and the batch stops where it failed."""
@@ -1213,18 +1252,25 @@ class AIHawk(App[None]):
             self.failed(error)
             return []
         finally:
+            self.windows = {}
+            self.batch = (0, 0)
+            self.show_windows()
             self.refresh_jobs()
 
     async def review(self, review: Review) -> Verdict:
         """The filled form, shown before its send click, and what the person says about it. When the wait for an answer runs out
-        (the application's own timer cancels this), the form and anything over it leave the screen."""
+        (the application's own timer cancels this), the form and anything over it leave the screen. With several windows, the
+        forms are read one at a time, in the order they were filled; the windows go on with their own forms meanwhile."""
+        self.window_doing(review.job_id, WAITING_FOR_REVIEW)
         screen = ReviewForm(review, self.session.config.review_minutes)
-        self.say(f"{review.company}: filled. Read it and press Enter to send, c to change something, s to skip.", again=True)
         try:
-            verdict = await self.push_screen_wait(screen)
+            async with self.reviewing:
+                self.window_doing(review.job_id, IN_REVIEW)
+                verdict = await self.push_screen_wait(screen)
         except asyncio.CancelledError:
             self.drop(screen)
             raise
+        self.window_doing(review.job_id, SENDING if verdict and verdict.action == "send" else FILLING)
         return verdict or Verdict("skip")
 
     def drop(self, screen: Screen[object]) -> None:

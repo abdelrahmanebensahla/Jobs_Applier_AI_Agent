@@ -1984,15 +1984,20 @@ def test_a_batch_says_which_one_it_is_on_in_one_line_and_ends_with_one_summary_a
     asyncio.run(run())
 
 
-def test_while_a_batch_is_sent_one_line_names_the_job_it_is_on_and_changes_in_place(home: Path, resume: Path, restored_apply: Any) -> None:
-    first_gate, second_gate = asyncio.Event(), asyncio.Event()
-    gates = [first_gate, second_gate]
+def panel(app: AIHawk) -> str:
+    """The batch's panel over the log, or "" while it is hidden."""
+    shown = app.query_one("#windows", Static)
+    return str(shown.content) if shown.display else ""
+
+
+def test_while_a_batch_is_sent_a_panel_names_each_windows_job_and_results_go_to_the_log(home: Path, resume: Path, restored_apply: Any) -> None:
+    gates = {"Bestco": asyncio.Event(), "Lowly": asyncio.Event()}
 
     async def run() -> None:
         app = scripted_app(home, resume)
 
-        async def slow(*arguments: Any, **keywords: Any) -> Outcome:
-            await gates.pop(0).wait()
+        async def slow(client: Any, model: str, job: Any, *rest: Any) -> Outcome:
+            await gates[job.company].wait()
             return Outcome("submitted", "ok")
 
         import aihawk.session as session_module
@@ -2002,18 +2007,21 @@ def test_while_a_batch_is_sent_one_line_names_the_job_it_is_on_and_changes_in_pl
             await send_batch(app, pilot, ["space", "space"])
             await pilot.press("enter")
             await pilot.pause(0.3)
-            assert last_line(app) == "Sending 1 of 2: Bestco. A few minutes each; you can watch the browser."
-            first = len(app.query_one(Said).said)
-            await pilot.pause(0.1)
-            assert len(app.query_one(Said).said) == first
-            first_gate.set()
+            # Both at once, each in its window.
+            assert panel(app).splitlines() == [
+                "Sending 2 applications: 0 done, 2 windows open. A few minutes each; you can watch the browser.",
+                "1  Bestco: filling the form",
+                "2  Lowly: filling the form",
+            ]
+            gates["Lowly"].set()
             await pilot.pause(0.3)
-            assert last_line(app) == "Sending 2 of 2: Lowly. A few minutes each; you can watch the browser."
-            # The first one's result is a line of its own; the Sending line took the place of the Sending line before it.
-            assert app.query_one(Said).said.count("Bestco: sent and confirmed.") == 1
-            assert not [line for line in app.query_one(Said).said if line.startswith("Sending 1")]
-            second_gate.set()
+            assert panel(app).splitlines()[1:] == ["1  Bestco: filling the form"]
+            assert panel(app).startswith("Sending 2 applications: 1 done, 1 window open.")
+            assert app.query_one(Said).said.count("Lowly: sent and confirmed.") == 1
+            gates["Bestco"].set()
             await wait_for_apply(pilot, app)
+            await pilot.pause(0.1)
+            assert panel(app) == ""
 
     asyncio.run(run())
 
@@ -2662,6 +2670,9 @@ def test_with_no_credit_the_jobs_stay_new_scoring_stops_and_says_what_to_do_and_
 
 def test_an_application_that_fails_for_want_of_credit_says_so_and_the_batch_stops(home: Path, resume: Path, restored_apply: Any) -> None:
     calls: list[str] = []
+    # One window, so that the second job would start only after the first: it never does.
+    with (home / "aihawk.yaml").open("a", encoding="utf-8") as settings:
+        settings.write("max_browsers: 1\n")
 
     async def run() -> None:
         app = scripted_app(home, resume)
@@ -2688,7 +2699,7 @@ def test_an_application_that_fails_for_want_of_credit_says_so_and_the_batch_stop
     asyncio.run(run())
 
 
-def test_what_an_application_waits_for_is_said_in_the_line_of_the_batch_and_the_batch_line_comes_back(home: Path, resume: Path, restored_apply: Any) -> None:
+def test_what_an_application_waits_for_is_said_in_its_windows_line(home: Path, resume: Path, restored_apply: Any) -> None:
     gate = asyncio.Event()
     waiting = asyncio.Event()
 
@@ -2712,7 +2723,7 @@ def test_what_an_application_waits_for_is_said_in_the_line_of_the_batch_and_the_
             await pilot.press("enter")
             await asyncio.wait_for(waiting.wait(), 5)
             await pilot.pause(0.1)
-            assert last_line(app) == "The AI service asked to slow down: waiting 40 seconds…"
+            assert panel(app).splitlines()[1] == "1  Bestco: The AI service asked to slow down: waiting 40 seconds…"
             gate.set()
             await wait_for_apply(pilot, app)
             assert apply_module.NOTE.get() is None, "the note is the application's own and ends with it"
@@ -3345,7 +3356,7 @@ def reviewing_apply(app: AIHawk, said: list[Any], wait_s: float | None = None) -
     async def apply_to_job(client: Any, model: str, job: Any, *rest: Any) -> Outcome:
         reviewer, minutes = rest[-2], rest[-1]
         assert reviewer is not None and minutes == 15
-        review = Review(job.company, job.title, job.apply_url, (("First name", "Ada"),), "filled")
+        review = Review(job.company, job.title, job.apply_url, (("First name", "Ada"),), "filled", 0, job.id)
         try:
             async with asyncio.timeout(wait_s):
                 verdict = await reviewer(review)
@@ -3404,3 +3415,29 @@ def test_a_form_left_unanswered_leaves_the_screen_with_whatever_was_open_over_it
 
     asyncio.run(run())
     assert said == ["timeout"]
+
+
+def test_forms_filled_in_several_windows_are_read_one_at_a_time(home: Path, resume: Path, restored_apply: Any) -> None:
+    said: list[Any] = []
+
+    async def run() -> None:
+        app = scripted_app(home, resume)
+        reviewing_apply(app, said)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await settle(pilot, app)
+            await pilot.press("space", "space", "a")
+            await wait_for_screen(pilot, SendBatch)
+            await pilot.press("enter")
+            await wait_for_screen(pilot, ReviewForm)
+            await pilot.pause(0.2)
+            assert sum(isinstance(screen, ReviewForm) for screen in app.screen_stack) == 1
+            lines = panel(app).splitlines()[1:]
+            assert sorted(line.split(": ", 1)[1] for line in lines) == ["filled, waiting for you to read it", "filled: read it, then Enter sends, c changes, s skips"]
+            await pilot.press("enter")
+            await pilot.pause(0.2)
+            await wait_for_screen(pilot, ReviewForm)
+            await pilot.press("enter")
+            await wait_for_apply(pilot, app)
+
+    asyncio.run(run())
+    assert [verdict.action for verdict in said] == ["send", "send"]

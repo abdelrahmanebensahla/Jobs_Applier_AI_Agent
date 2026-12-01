@@ -33,6 +33,9 @@ DEFAULT_DECISION_MODEL = "anthropic/claude-haiku-5-5"
 # Every filled form waits this long for the person's Send, Skip or Change before anything leaves; unanswered, it is skipped.
 # 0 sends without asking.
 DEFAULT_REVIEW_MINUTES = 15
+# How many browser windows apply at once, each to its own job. 1 applies to one job at a time.
+DEFAULT_MAX_BROWSERS = 5
+MAX_BROWSERS = 8
 MAX_REVIEW_MINUTES = 240
 
 # The variable each provider's key is read from, when it is not PROVIDER_API_KEY.
@@ -148,6 +151,8 @@ class Config:
     short_typing_wpm: int = DEFAULT_SHORT_TYPING_WPM
     # How long a filled form waits for the person to look before the send click, in minutes; 0 sends without asking.
     review_minutes: int = DEFAULT_REVIEW_MINUTES
+    # How many browser windows apply at once, each to its own job.
+    max_browsers: int = DEFAULT_MAX_BROWSERS
 
     @property
     def cv(self) -> Path:
@@ -174,6 +179,11 @@ class Config:
     def browser_profile(self) -> Path:
         """The one Firefox profile for everything the browser does: the person's sign-ins and the applications."""
         return self.workspace / "browser-profile"
+
+    def window_profile(self, window: int) -> Path:
+        """The profile of browser window `window`: the first window uses the person's own, each other one a copy of it made at
+        the start of a batch, since a profile is held by one browser at a time."""
+        return self.browser_profile if window == 0 else self.workspace / "browser-windows" / f"window-{window + 1}"
 
     @property
     def models(self) -> tuple[str, ...]:
@@ -285,6 +295,12 @@ def _wpm(value: object, name: str = "typing_wpm", top: int = MAX_TYPING_WPM, zer
 def _review(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= MAX_REVIEW_MINUTES):
         raise ConfigError(f"review_minutes must be a whole number from 0 to {MAX_REVIEW_MINUTES} (0 sends without asking), not {value!r}")
+    return value
+
+
+def _browsers(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= MAX_BROWSERS):
+        raise ConfigError(f"max_browsers must be a whole number from 1 to {MAX_BROWSERS} (1 applies to one job at a time), not {value!r}")
     return value
 
 
@@ -433,6 +449,7 @@ def load_config(workspace: Path) -> Config:
         max_typed_chars=_typed(raw.get("max_typed_chars", DEFAULT_MAX_TYPED_CHARS)),
         typing_wpm=_wpm(raw.get("typing_wpm", DEFAULT_TYPING_WPM)),
         short_typing_wpm=_wpm(raw.get("short_typing_wpm", DEFAULT_SHORT_TYPING_WPM), "short_typing_wpm", MAX_SHORT_TYPING_WPM, "typing_wpm"),
+        max_browsers=_browsers(raw.get("max_browsers", DEFAULT_MAX_BROWSERS)),
         review_minutes=_review(raw.get("review_minutes", DEFAULT_REVIEW_MINUTES)),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),

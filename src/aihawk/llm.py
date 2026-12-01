@@ -76,8 +76,22 @@ class Gateway:
         )
 
 
-# A spend's total and tokens at one moment: see Spend.mark.
-Mark = tuple[float, dict[str, tuple[int, int]]]
+class Mark:
+    """The cost and the tokens of the calls made after Spend.mark, by this task and the tasks it starts: an application in one
+    window counts its own calls, never those of the windows beside it."""
+
+    def __init__(self) -> None:
+        self.cost = 0.0
+        self.tokens: dict[str, tuple[int, int]] = {}
+
+    def add(self, model: str, prompt: int, completion: int, cost: float | None) -> None:
+        taken, given = self.tokens.get(model, (0, 0))
+        self.tokens[model] = (taken + prompt, given + completion)
+        self.cost += cost or 0.0
+
+
+# The marks open in this task, each counting every call made in it.
+MARKS: ContextVar[tuple[Mark, ...]] = ContextVar("aihawk_marks", default=())
 
 
 # What the model calls being made are for, and the job they are for: a stage of STAGES and a job's id, or "".
@@ -140,6 +154,8 @@ class Spend:
         details = getattr(usage, "prompt_tokens_details", None)
         cached = int(getattr(details, "cached_tokens", 0) or 0)
         cost = self.price(model, prompt, completion, cached)
+        for mark in MARKS.get():
+            mark.add(model, prompt, completion, cost)
         if self.sink is not None:
             stage, job_id = STAGE.get()
             with suppress(Exception):  # A ledger that cannot be written never stops the work it counts.
@@ -151,18 +167,16 @@ class Spend:
         return cost
 
     def mark(self) -> Mark:
-        """Where the count stands now, to ask later what came after it."""
-        return self.total, dict(self.tokens)
+        """A count of the calls this task makes from now on, to ask later what they came to."""
+        mark = Mark()
+        MARKS.set((*MARKS.get(), mark))
+        return mark
 
     def since(self, mark: Mark) -> tuple[float, dict[str, tuple[int, int]]]:
-        """What the calls after `mark` cost, and the tokens each model took in and gave out in them; a model that took none is left out."""
-        total, before = mark
-        used = {}
-        for model, (taken, given) in self.tokens.items():
-            taken_before, given_before = before.get(model, (0, 0))
-            if (taken, given) != (taken_before, given_before):
-                used[model] = (taken - taken_before, given - given_before)
-        return self.total - total, used
+        """What this task's calls after `mark` cost, and the tokens each model took in and gave out in them; a model that took
+        none is left out. The mark stops counting."""
+        MARKS.set(tuple(open_mark for open_mark in MARKS.get() if open_mark is not mark))
+        return mark.cost, {model: used for model, used in mark.tokens.items() if used != (0, 0)}
 
 
 async def chat(client: Gateway, **request: Any) -> Any:

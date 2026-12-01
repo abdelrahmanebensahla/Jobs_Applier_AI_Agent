@@ -321,6 +321,9 @@ class Review:
     fields: tuple[tuple[str, str], ...]
     summary: str
     changes: int = 0
+    # The job's id, and when the wait for an answer runs out, on time.monotonic()'s clock (0 for no end).
+    job_id: str = ""
+    until: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -928,8 +931,12 @@ class _Traced:
     """The browser with every call timed, and with `full` written to a file: what a dry run is for, to see what the model did
     on a site. Without it, only the lines starting with == are written: which job, how it ended and where the time went."""
 
-    def __init__(self, session: Browser, path: Path, secrets: tuple[str, ...], full: bool = True, clock: _Clock | None = None) -> None:
+    def __init__(
+        self, session: Browser, path: Path, secrets: tuple[str, ...], full: bool = True, clock: _Clock | None = None, tag: str = "",
+    ) -> None:
         self.session, self.path, self.secrets = session, path, tuple(secret for secret in secrets if secret)
+        # Which application a line is from, when several windows write to the same file at once.
+        self.tag = f" {tag}" if tag else ""
         self.full = full
         self.clock = clock or _Clock()
         self.started = time.monotonic()
@@ -947,7 +954,7 @@ class _Traced:
         if not self.full and not line.startswith("=="):
             return
         with suppress(OSError), self.path.open("a", encoding="utf-8") as out:
-            out.write(f"[{time.monotonic() - self.started:6.0f}s] {self._hide(line)}\n")
+            out.write(f"[{time.monotonic() - self.started:6.0f}s{self.tag}] {self._hide(line)}\n")
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
         self.note(f"-> {name} {json.dumps(arguments or {}, ensure_ascii=False)[:300]}")
@@ -993,7 +1000,8 @@ async def run_on_page(
     # A trial is for looking: every step goes to a file beside the proofs, and the password never does. Every application
     # writes there which job it was, how it ended and where its time went.
     clock = _Clock()
-    traced = _Traced(session, shot.parent.parent / "trace.log", _secrets_in(answers), full=tracing, clock=clock)
+    tag = " ".join(job.company.split())[:24].replace("]", ")")
+    traced = _Traced(session, shot.parent.parent / "trace.log", _secrets_in(answers), full=tracing, clock=clock, tag=tag)
     traced.note(f"== {job.company}: {job.title} at {job.apply_url}{' (dry run)' if trial else ''}")
     session = traced
     token = CLOCK.set(clock)
@@ -1065,7 +1073,9 @@ async def _approved(
     reviewer, minutes, job = gate
     changes = 0
     while True:
-        review = Review(job.company, job.title, await _address_now(session) or job.apply_url, await _filled(session), report.summary, changes)
+        url, fields = await _address_now(session) or job.apply_url, await _filled(session)
+        until = time.monotonic() + minutes * REVIEW_MINUTE_S
+        review = Review(job.company, job.title, url, fields, report.summary, changes, job.id, until)
         try:
             async with asyncio.timeout(minutes * REVIEW_MINUTE_S):
                 verdict = await reviewer(review)

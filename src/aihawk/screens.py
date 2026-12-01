@@ -4,7 +4,9 @@ browser left open for a sign-in. Each is self-contained and reports back by what
 from __future__ import annotations
 
 import html
+import math
 import re
+import time
 import webbrowser
 from collections.abc import Callable
 from datetime import datetime
@@ -204,7 +206,6 @@ class ReviewForm(ModalScreen[Verdict | None]):
         super().__init__()
         self.review = review
         self.minutes = minutes
-        self.left = minutes
 
     def compose(self) -> ComposeResult:
         review = self.review
@@ -222,17 +223,24 @@ class ReviewForm(ModalScreen[Verdict | None]):
             yield Static(self.hint(), id="left", classes="hint", markup=False)
             yield Footer()
 
+    def left(self) -> int:
+        """Whole minutes until the form is skipped unanswered: counted from when it was filled, not from when it came up, since
+        forms of other windows may have been read first."""
+        if not self.review.until:
+            return self.minutes
+        return max(math.ceil((self.review.until - time.monotonic()) / 60), 0)
+
     def hint(self) -> str:
+        left = self.left()
         return (
             "Enter sends · c tells AIHawk what to change · s skips. You can also fix a field in the browser window, then press Enter. "
-            f"Unanswered, it is skipped in {self.left} minute{'' if self.left == 1 else 's'}."
+            f"Unanswered, it is skipped in {left} minute{'' if left == 1 else 's'}."
         )
 
     def on_mount(self) -> None:
-        self.set_interval(60, self.tick)
+        self.set_interval(15, self.tick)
 
     def tick(self) -> None:
-        self.left = max(self.left - 1, 0)
         self.query_one("#left", Static).update(self.hint())
 
     def action_send(self) -> None:
