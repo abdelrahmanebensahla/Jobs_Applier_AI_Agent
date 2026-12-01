@@ -84,6 +84,12 @@ RIGHTS_BODY = (
 )
 RIGHTS_CHOICES = [("no", "No, I can already work there"), ("yes", "Yes, I need sponsorship"), ("later", "Later")]
 RIGHTS_WHERE = "Where can you work without a new visa?"
+RESCORE_QUESTION = "Score {count:,} jobs again?"
+RESCORE_BODY = (
+    "These jobs were scored from an earlier CV or search. Scoring them again with {model} costs {cost}. Keeping their scores costs "
+    "nothing. Jobs never scored are scored either way, and a new version of AIHawk never scores a job again on its own."
+)
+RESCORE_CHOICES = [("keep", "Keep their scores"), ("again", "Score them again")]
 RIGHTS_LATER = "Left for later: a form that asks about visas or sponsorship stops and says so. Add it in Settings (e), or answer next time."
 KEY_CHOICES = [("open", "Open the key page"), ("have", "I have a key"), ("later", "Later")]
 KEY_CHOICE_HINT = "↑ ↓ choose · Enter picks · Esc later"
@@ -206,6 +212,8 @@ class AIHawk(App[None]):
         self.mail_left = False
         # The question about visa sponsorship, left for later with Esc: not asked again until AIHawk opens again.
         self.rights_left = False
+        # The CVs and searches whose earlier scores the person was asked about (settle_rescoring).
+        self.rescore_asked: set[str] = set()
         # Whether the mail was asked about at the start of this run: a start made again (a new resume, a setting) does not ask twice.
         self.mail_asked = False
         # Why the key is being asked for again, for the question to say; and whether the start stopped for want of one.
@@ -582,6 +590,7 @@ class AIHawk(App[None]):
             if not store.with_status("new") or (complete and len(self.pages) >= self.page + 2 and len(self.spare()) >= AHEAD):
                 break
             self.show_progress()
+            await self.settle_rescoring()
             try:
                 await session.read(self.say)
             except NotAnswering:
@@ -605,6 +614,23 @@ class AIHawk(App[None]):
                 self.stuck = ""
         self.make_pages()
         self.check_empty()
+
+    async def settle_rescoring(self) -> None:
+        """Whether jobs scored from an earlier CV or search are scored again, asked once for each CV and search, with what it
+        costs. Escape keeps their scores: scoring costs, and nothing is spent without a yes."""
+        session = self.session
+        now = session.score_basis()
+        if now in self.rescore_asked:
+            return
+        count, cost = session.rescoring()
+        if not count:
+            return
+        self.rescore_asked.add(now)
+        price = f"about ${cost:,.2f}" if cost is not None else "an amount AIHawk cannot work out for this model"
+        body = RESCORE_BODY.format(model=session.config.decision_model, cost=price)
+        choice = await self.push_screen_wait(Choice(RESCORE_QUESTION.format(count=count), body, RESCORE_CHOICES, KEY_CHOICE_HINT))
+        session.keep_old_scores = choice != "again"
+        self.say(f"Scoring {count:,} jobs again." if choice == "again" else f"Kept the scores of {count:,} jobs.")
 
     async def read_new(self) -> None:
         """The jobs a search just found are read, unless an application holds the browser: it ends by asking again."""
