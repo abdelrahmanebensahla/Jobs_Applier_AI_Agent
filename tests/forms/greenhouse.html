@@ -1,0 +1,28 @@
+<!doctype html><html><head><title>Job Application for Software Engineer at Faropoint</title></head><body>
+<h1>Software Engineer</h1><p>Build things.</p>
+<button type="button">Autofill with MyGreenhouse</button>
+<form id="application-form" onsubmit="event.preventDefault(); document.body.dataset.sent = '1'">
+  <label for="first_name">First Name<span>*</span></label><input id="first_name" name="first_name" required>
+  <label for="last_name">Last Name<span>*</span></label><input id="last_name" name="last_name" required>
+  <label for="email">Email<span>*</span></label><input id="email" name="email" type="email" required>
+  <label for="phone">Phone</label><input id="phone" name="phone" type="tel">
+  <div class="file-upload">
+    <div id="upload-label-resume">Resume/CV<span>*</span></div>
+    <div aria-labelledby="upload-label-resume"><button type="button" onclick="document.getElementById('resume').click()">Attach</button></div>
+    <input id="resume" name="resume" type="file" style="display:none">
+  </div>
+  <label for="question_1">LinkedIn Profile</label><input id="question_1" name="question_1">
+  <label for="question_2" id="question_2-label">Are you legally authorized to work in the United States?<span>*</span></label>
+  <div class="select__control" data-options="Yes|No"><div class="select__single-value">Select...</div>
+    <input id="question_2" role="combobox" aria-labelledby="question_2-label" aria-required="true"><input type="hidden" name="question_2"></div>
+  <label for="question_3" id="question_3-label">Will you now or in the future require visa sponsorship?<span>*</span></label>
+  <div class="select__control" data-options="Yes|No"><div class="select__single-value">Select...</div>
+    <input id="question_3" role="combobox" aria-labelledby="question_3-label" aria-required="true"><input type="hidden" name="question_3"></div>
+  <label for="question_4">Why do you want to work at Faropoint?</label><textarea id="question_4" name="question_4"></textarea>
+  <label for="gender" id="gender-label">Gender</label>
+  <div class="select__control" data-options="Male|Female|Decline To Self Identify"><div class="select__single-value">Select...</div>
+    <input id="gender" role="combobox" aria-labelledby="gender-label"><input type="hidden" name="gender"></div>
+  <label><input type="checkbox" id="consent" name="consent" required> I agree to the privacy notice<span>*</span></label>
+  <button type="submit">Submit application</button>
+</form>
+<script src="combobox.js"></script></body></html>

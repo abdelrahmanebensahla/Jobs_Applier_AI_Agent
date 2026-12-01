@@ -1,0 +1,12 @@
+<!doctype html><html><head><title>Kira - Software Engineer</title></head><body>
+<form id="ashby-form" onsubmit="event.preventDefault(); document.body.dataset.sent = '1'">
+  <label for="_systemfield_name">Name<span>*</span></label><input id="_systemfield_name" required>
+  <label for="_systemfield_email">Email<span>*</span></label><input id="_systemfield_email" type="email" required>
+  <div><label for="_systemfield_resume">Resume<span>*</span></label>
+    <input id="_systemfield_resume" type="file" style="display:none" required>
+    <button type="button" onclick="document.getElementById('_systemfield_resume').click()">Upload File</button></div>
+  <div class="yesno"><div id="office-label">Are you comfortable coming into the office 4 days per week?<span>*</span></div>
+    <button type="button" class="yes" onclick="this.parentNode.dataset.answer='Yes'">Yes</button>
+    <button type="button" class="no" onclick="this.parentNode.dataset.answer='No'">No</button></div>
+  <button type="submit">Submit Application</button>
+</form></body></html>
