@@ -18,7 +18,8 @@ from openai import APIConnectionError, APIStatusError, AuthenticationError, BadR
 from aihawk.config import DEFAULT_DECISION_MODEL, load_config
 from aihawk.database import Job
 from aihawk.llm import explain
-from aihawk.scoring import AT_ONCE, BATCH, DESCRIPTION_CHARS, NOT_JUDGED, fits, question, score
+from aihawk.scoring import AT_ONCE, BATCH, DESCRIPTION_CHARS, KEYWORDS, NOT_JUDGED, fits, question, score
+from aihawk.store import Fit, Store
 
 MODEL = "openai/gpt-test"
 JOB = Job("g:a:1", "Acme", "Python Engineer", "Rome", "u", "a", "Build Python services.")
@@ -53,8 +54,13 @@ def sure(yes: int) -> Callable[[list[str]], str]:
     return lambda names: json.dumps({"verdicts": [{"id": name, "yes": yes} for name in names]})
 
 
-def run(gateway: Gateway, jobs: list[Job], cv: str = "cv", why: Callable[[str], None] = lambda reason: None) -> list[Any]:
+def fitted(gateway: Gateway, jobs: list[Job], cv: str = "cv", why: Callable[[str], None] = lambda reason: None) -> list[Any]:
     return asyncio.run(fits(gateway, MODEL, cv, jobs, ASKED, why))  # type: ignore[arg-type]
+
+
+def run(gateway: Gateway, jobs: list[Job], cv: str = "cv", why: Callable[[str], None] = lambda reason: None) -> list[Any]:
+    """Each posting's certainty, or what stands in for a verdict."""
+    return [value.certainty if isinstance(value, Fit) else value for value in fitted(gateway, jobs, cv, why)]
 
 
 def postings(count: int, description: str = "") -> list[Job]:
@@ -197,3 +203,38 @@ def test_the_decision_model_has_a_default_and_is_settable_in_the_settings(tmp_pa
     assert load_config(tmp_path).decision_model == DEFAULT_DECISION_MODEL
     (tmp_path / "aihawk.yaml").write_text("decision_model: ollama/qwen3:14b\n", encoding="utf-8")
     assert load_config(tmp_path).decision_model == "ollama/qwen3:14b"
+
+
+def test_each_verdict_keeps_the_keywords_that_match_the_ones_missing_and_the_blockers() -> None:
+    def answer(names: list[str]) -> str:
+        verdict = {"yes": 72, "matched": ["Python", "Django", "Python"], "missing": ["Kubernetes", "  Go  "], "blockers": ["EU work permit"]}
+        return json.dumps({"verdicts": [{"id": name, **verdict} for name in names]})
+
+    gateway = Gateway(answer)
+    (fit,) = fitted(gateway, [JOB])
+    assert fit == Fit(0.72, ("Python", "Django"), ("Kubernetes", "Go"), ("EU work permit",))
+    schema = gateway.requests[0]["response_format"]["json_schema"]["schema"]["properties"]["verdicts"]["items"]
+    assert schema["required"] == ["id", "yes", "matched", "missing", "blockers"]
+    # Asked of the posting's own requirements: the prompt says never to list what the CV merely lacks, or guess a blocker.
+    assert "never what the CV merely lacks" in gateway.requests[0]["messages"][0]["content"]
+
+
+def test_keywords_of_another_shape_leave_the_score_and_empty_lists() -> None:
+    answer = lambda names: json.dumps({"verdicts": [{"id": name, "yes": 40, "matched": "Python", "missing": [1, None], "blockers": None} for name in names]})
+    assert fitted(Gateway(answer), [JOB]) == [Fit(0.4)]
+
+
+def test_no_more_than_the_limit_of_keywords_is_kept() -> None:
+    many = [f"skill {number}" for number in range(KEYWORDS + 5)]
+    answer = lambda names: json.dumps({"verdicts": [{"id": name, "yes": 50, "matched": many, "missing": [], "blockers": []} for name in names]})
+    (fit,) = fitted(Gateway(answer), [JOB])
+    assert fit.matched == tuple(many[:KEYWORDS])
+
+
+def test_a_fit_is_kept_per_job_and_replaced_by_a_newer_one(tmp_path: Path) -> None:
+    store = Store(tmp_path / "jobs.db")
+    assert store.fit("a") is None
+    store.set_fit("a", MODEL, Fit(0.5, ("Python",), ("Go",), ()))
+    store.set_fit("a", MODEL, Fit(0.9, ("Python", "Go"), (), ("on-site in Oslo",)))
+    assert store.fit("a") == Fit(0.9, ("Python", "Go"), (), ("on-site in Oslo",))
+    store.close()

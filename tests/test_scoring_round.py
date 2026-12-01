@@ -19,7 +19,7 @@ from aihawk.config import Config, Filters
 from aihawk.database import Job
 from aihawk.scoring import NOT_JUDGED, NotAnswering
 from aihawk.session import WIDE, Session, _places
-from aihawk.store import Store
+from aihawk.store import Fit, Store
 
 
 @pytest.fixture(autouse=True)
@@ -27,8 +27,9 @@ def values(monkeypatch: pytest.MonkeyPatch) -> dict[str, float | None]:
     """How sure Jev is of each posting: half, unless a test says otherwise; None is no answer."""
     given: dict[str, float | None] = {}
 
-    async def scripted(client: Any, model: str, cv: str, jobs: list[Job], asked: str, why: Any) -> list[float | None]:
-        return [given.get(job.id, 0.5) for job in jobs]
+    async def scripted(client: Any, model: str, cv: str, jobs: list[Job], asked: str, why: Any) -> list[Any]:
+        values = [given.get(job.id, 0.5) for job in jobs]
+        return [Fit(value, ("Python",), ("Go",)) if isinstance(value, float) else value for value in values]
 
     monkeypatch.setattr(session_module, "fits", scripted)
     return given
@@ -183,3 +184,9 @@ def test_forgetting_the_untried_keeps_every_job_that_was_tried(tmp_path: Path) -
         store.set_status(name, {"sent": "submitted"}.get(name, name), "")
     store.forget_untried()
     assert sorted(item.job.id for item in store.all()) == ["failed", "refused", "sent"]
+
+
+def test_a_round_keeps_the_fit_behind_each_score(tmp_path: Path) -> None:
+    session = session_with(tmp_path, 3)
+    read(session)
+    assert session.store.fit("p002") == Fit(0.5, ("Python",), ("Go",))

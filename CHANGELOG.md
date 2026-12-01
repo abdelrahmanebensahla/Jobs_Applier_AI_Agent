@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fit with keyword gaps.** Each scored posting now keeps why it scored as it did: up to eight skills or tools the posting asks for that the CV shows, up to eight it asks for that the CV does not (in the posting's words), and hard blockers such as a work permit, a clearance or an on-site city. They come in the same request as the score, are kept in a new `fit_scores` table of `data/jobs.db`, and show under the title on `i`. The resume rewriter of the next phase works from the missing keywords.
 - **Any LLM provider, no router.** Model calls go through LiteLLM, straight from this computer to the provider named in each model (`anthropic/...`, `openai/...`, `gemini/...`, `ollama/...` and the rest), with the person's own key. OrcaRouter is gone: its address, its key, its balance page, its cost records and its error codes. A model or `api_base` that names a router (OpenRouter, OrcaRouter) is refused in the settings.
 - Keys are kept per provider in `keys.yaml`, or read from the provider's own variable. The start asks for each provider in use that has none, and names its key page; a local model asks for nothing. The browser gets no variable that holds a key or cloud credentials.
 - The score of each posting comes from a JSON answer of the decision model, ten postings to a request, six requests at once, in place of the Jev endpoint only OrcaRouter served. The score is still how sure the yes is, from 1 to 5.

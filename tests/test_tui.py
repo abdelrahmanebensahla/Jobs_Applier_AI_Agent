@@ -137,7 +137,9 @@ class ScriptedModelForApp:
         self.posts.append(request)
         postings = re.findall(r'<posting id="(p\d\d)">\n[^\n]* at ([^.]*)\.', request["messages"][1]["content"])
         yes = {"Bestco": 87.5, "Lowly": 62.5}
-        return json.dumps({"verdicts": [{"id": posting, "yes": yes.get(company, 12.5)} for posting, company in postings]})
+        gaps = {"Bestco": {"matched": ["Python", "backend services"], "missing": ["Kubernetes"], "blockers": []}}
+        empty = {"matched": [], "missing": [], "blockers": []}
+        return json.dumps({"verdicts": [{"id": posting, "yes": yes.get(company, 12.5), **gaps.get(company, empty)} for posting, company in postings]})
 
     async def _create(self, **request: Any) -> Any:
         self.requests.append(request)
@@ -606,18 +608,19 @@ def test_a_jobs_details_can_select_it_and_the_row_shows_the_mark(home: Path, res
     asyncio.run(run())
 
 
-def test_i_shows_the_job_as_its_posting_says_it_and_nothing_else(home: Path, resume: Path) -> None:
+def test_i_shows_the_job_as_its_posting_says_it_with_its_fit_and_nothing_else(home: Path, resume: Path) -> None:
     async def run() -> None:
         app = scripted_app(home, resume)
         async with app.run_test(size=(140, 40)) as pilot:
             await settle(pilot, app)
             await pilot.press("i")
             await wait_for_screen(pilot, JobDetails)
-            # The role, the company, where, and the posting's text: no score, no address.
+            # The role, the company, where, the fit and the posting's text: no address.
             text = "\n".join(str(widget.render()) for widget in app.screen.query(Static))
             item = app.current()
             assert item and item.job.title in text and "Bestco" in text and item.job.location in text
-            assert "Score" not in text and "https://" not in text
+            assert "Fit 4.5 of 5\nMatches: Python, backend services\nMissing: Kubernetes" in text
+            assert "Blockers" not in text and "https://" not in text
             await pilot.press("escape")
 
     asyncio.run(run())
