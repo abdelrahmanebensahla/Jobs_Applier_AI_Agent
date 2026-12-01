@@ -19,6 +19,9 @@ import sys
 from typing import Any
 
 WPM_VARIABLE = "AIHAWK_TYPING_WPM"
+SHORT_WPM_VARIABLE = "AIHAWK_SHORT_TYPING_WPM"
+# A text this long or shorter is a short field: a name, an email, a phone number, a link, a city, a number.
+SHORT_CHARS = 60
 CHARS_PER_WORD = 5
 # Ordinary prose, with capitals, digits and punctuation, to measure a persona's own pace on.
 SAMPLE = (
@@ -82,9 +85,45 @@ def set_pace(wpm: int) -> bool:
     return True
 
 
-def wpm_from_environment() -> int:
+def quicker(plan: list[tuple[float, float]], wpm: int) -> list[tuple[float, float]]:
+    """A short text's plan at `wpm` on average, if that is faster than the plan: what a person types every day, from memory,
+    goes faster than prose. Each key's hold shrinks by the square root of the change and each gap takes the rest, so the
+    rhythm of the plan, its uneven gaps and its pauses, stays as it was drawn."""
+    if not plan:
+        return plan
+    held = sum(down for down, _ in plan)
+    waited = sum(after for _, after in plan)
+    target = 60_000 / (wpm * CHARS_PER_WORD) * len(plan)
+    if held + waited <= target:
+        return plan
+    change = target / (held + waited)
+    hold = change**0.5
+    rest = max(target - held * hold, 0.0) / waited if waited else 1.0
+    return [(down * hold, after * rest) for down, after in plan]
+
+
+def set_short_pace(wpm: int) -> bool:
+    """Make every text of SHORT_CHARS or fewer the server types go at `wpm`. False, and one pace for all, if its shape changed."""
     try:
-        return max(int(os.environ.get(WPM_VARIABLE, "0")), 0)
+        from invisible_core.juggler import _behaviour
+
+        planned = _behaviour.plan_typing
+        quicker(planned("Ada Rossi", _behaviour.TypingPersona.from_seed(1)), wpm)
+    except Exception as error:  # noqa: BLE001 - a newer engine types short fields like the rest rather than not starting
+        print(f"aihawk: short fields are typed at the same pace as the rest, the typing plan could not be changed: {error!r}", file=sys.stderr)
+        return False
+
+    def plan_typing(text: str, persona: Any, *args: Any, **kwargs: Any) -> Any:
+        plan = planned(text, persona, *args, **kwargs)
+        return quicker(plan, wpm) if len(text) <= SHORT_CHARS else plan
+
+    _behaviour.plan_typing = plan_typing
+    return True
+
+
+def wpm_from_environment(variable: str = WPM_VARIABLE) -> int:
+    try:
+        return max(int(os.environ.get(variable, "0")), 0)
     except ValueError:
         return 0
 
@@ -92,6 +131,8 @@ def wpm_from_environment() -> int:
 def main() -> None:
     if wpm := wpm_from_environment():
         set_pace(wpm)
+    if short := wpm_from_environment(SHORT_WPM_VARIABLE):
+        set_short_pace(short)
     from invisible_playwright_mcp.cli import main as serve
 
     serve()

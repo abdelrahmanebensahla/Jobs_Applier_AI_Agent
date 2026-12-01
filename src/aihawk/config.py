@@ -20,11 +20,15 @@ DEFAULT_MODEL = "anthropic/claude-sonnet-5-5"
 # For the plan and the other short calls of a search.
 DEFAULT_QUICK_MODEL = "anthropic/claude-haiku-5-5"
 # Scores each posting against the CV.
-# About a minute and a half of typing at 80 words a minute: a cover letter of a few sentences.
-DEFAULT_MAX_TYPED_CHARS = 600
+# Under a minute of typing: a short cover letter, and far more than any other answer needs.
+DEFAULT_MAX_TYPED_CHARS = 300
 # A fast typist's pace, about twice the browser's own (some 35 words a minute). 0 keeps the browser's.
 DEFAULT_TYPING_WPM = 80
 MAX_TYPING_WPM = 140
+# A short field (a name, an email, a phone number, a link, a city) is typed this fast: what a person types every day, from
+# memory. 0 types it at typing_wpm.
+DEFAULT_SHORT_TYPING_WPM = 200
+MAX_SHORT_TYPING_WPM = 300
 DEFAULT_DECISION_MODEL = "anthropic/claude-haiku-5-5"
 
 # The variable each provider's key is read from, when it is not PROVIDER_API_KEY.
@@ -136,6 +140,8 @@ class Config:
     max_typed_chars: int = DEFAULT_MAX_TYPED_CHARS
     # How fast the browser types, in words a minute, with a person's rhythm; 0 for the browser's own pace.
     typing_wpm: int = DEFAULT_TYPING_WPM
+    # How fast a short field is typed, in words a minute; 0 for typing_wpm.
+    short_typing_wpm: int = DEFAULT_SHORT_TYPING_WPM
 
     @property
     def cv(self) -> Path:
@@ -264,9 +270,9 @@ def _typed(value: object) -> int:
     return value
 
 
-def _wpm(value: object) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or not (value == 0 or 10 <= value <= MAX_TYPING_WPM):
-        raise ConfigError(f"typing_wpm must be a whole number from 10 to {MAX_TYPING_WPM} (0 for the browser's own pace), not {value!r}")
+def _wpm(value: object, name: str = "typing_wpm", top: int = MAX_TYPING_WPM, zero: str = "the browser's own pace") -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (value == 0 or 10 <= value <= top):
+        raise ConfigError(f"{name} must be a whole number from 10 to {top} (0 for {zero}), not {value!r}")
     return value
 
 
@@ -414,6 +420,7 @@ def load_config(workspace: Path) -> Config:
         vision=_vision(raw.get("vision")),
         max_typed_chars=_typed(raw.get("max_typed_chars", DEFAULT_MAX_TYPED_CHARS)),
         typing_wpm=_wpm(raw.get("typing_wpm", DEFAULT_TYPING_WPM)),
+        short_typing_wpm=_wpm(raw.get("short_typing_wpm", DEFAULT_SHORT_TYPING_WPM), "short_typing_wpm", MAX_SHORT_TYPING_WPM, "typing_wpm"),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),
