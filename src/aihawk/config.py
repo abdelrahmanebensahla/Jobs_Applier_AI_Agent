@@ -20,8 +20,11 @@ DEFAULT_MODEL = "anthropic/claude-sonnet-5-5"
 # For the plan and the other short calls of a search.
 DEFAULT_QUICK_MODEL = "anthropic/claude-haiku-5-5"
 # Scores each posting against the CV.
-# About three and a half minutes of typing: a cover letter of a few sentences.
+# About a minute and a half of typing at 80 words a minute: a cover letter of a few sentences.
 DEFAULT_MAX_TYPED_CHARS = 600
+# A fast typist's pace, about twice the browser's own (some 35 words a minute). 0 keeps the browser's.
+DEFAULT_TYPING_WPM = 80
+MAX_TYPING_WPM = 140
 DEFAULT_DECISION_MODEL = "anthropic/claude-haiku-5-5"
 
 # The variable each provider's key is read from, when it is not PROVIDER_API_KEY.
@@ -129,8 +132,10 @@ class Config:
     api_base: dict[str, str] = field(default_factory=dict)
     # Whether the forms model is shown pictures of the page: auto (as LiteLLM knows the model), or True or False to say so.
     vision: bool | None = None
-    # The longest text the browser is asked to type, in characters; 0 for no limit. It types about three a second.
+    # The longest text the browser is asked to type, in characters; 0 for no limit.
     max_typed_chars: int = DEFAULT_MAX_TYPED_CHARS
+    # How fast the browser types, in words a minute, with a person's rhythm; 0 for the browser's own pace.
+    typing_wpm: int = DEFAULT_TYPING_WPM
 
     @property
     def cv(self) -> Path:
@@ -256,6 +261,12 @@ def _model(value: object, default: str, name: str) -> str:
 def _typed(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ConfigError(f"max_typed_chars must be a whole number, 0 or more (0 for no limit), not {value!r}")
+    return value
+
+
+def _wpm(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (value == 0 or 10 <= value <= MAX_TYPING_WPM):
+        raise ConfigError(f"typing_wpm must be a whole number from 10 to {MAX_TYPING_WPM} (0 for the browser's own pace), not {value!r}")
     return value
 
 
@@ -402,6 +413,7 @@ def load_config(workspace: Path) -> Config:
         api_base=_bases(raw.get("api_base")),
         vision=_vision(raw.get("vision")),
         max_typed_chars=_typed(raw.get("max_typed_chars", DEFAULT_MAX_TYPED_CHARS)),
+        typing_wpm=_wpm(raw.get("typing_wpm", DEFAULT_TYPING_WPM)),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),

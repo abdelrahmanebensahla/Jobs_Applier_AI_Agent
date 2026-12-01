@@ -29,6 +29,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, TextContent
 
+from aihawk.browser_server import WPM_VARIABLE
 from aihawk.config import DRY_RUN_ENV, dry_run
 from aihawk.database import Job
 from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
@@ -116,7 +117,8 @@ LOOP_CYCLE, LOOP_WARN, LOOP_STOP = 5, 3, 5
 # after LOOP_CHECK_AFTER turns, every LOOP_CHECK_EVERY, it reads the last LOOP_CHECK_CALLS calls and the run stops when it
 # is sure, at LOOP_CHECK_SURE or more. On iCIMS a form went round a cycle of some 25 calls, filling, uploading and wiping.
 LOOP_CHECK_AFTER, LOOP_CHECK_EVERY, LOOP_CHECK_CALLS, LOOP_CHECK_SURE = 30, 10, 20, 0.9
-# The browser types at a human pace, about 3 characters a second (250-380 ms each), so a long text outlives the 45 seconds one
+# The browser types at a human pace, about 3 characters a second (250-380 ms each) at its own and about 7 at 80 words a minute
+# (typing_wpm), so a long text outlives the 45 seconds one
 # answer may wait: the server answers that it goes on in the background and refuses actions until it ends. A model left to poll
 # for that spent minutes on screenshots and status, and the loop check stopped the run as stuck (20 of 28 stuck runs). _Patient waits
 # for it, reading only the server's structured typing state. It waits at most TYPING_S_PER_CHAR for each character of the
@@ -299,11 +301,11 @@ class Report:
     stuck: dict[str, Any] | None = None
 
 
-# The browser types each key at a person's pace, about three characters a second (see TYPING_S_PER_CHAR), and that pace is its
-# engine's, which no setting of its server changes: a 2,000-character cover letter took 8 to 13 minutes. What AIHawk can change is
-# how much is typed. A text longer than the limit (max_typed_chars, 0 for none) is not typed: the model is asked for a shorter one.
+# The browser types each key at a person's pace: about three characters a second at its own, about seven at the 80 words a minute
+# AIHawk sets by default (typing_wpm, aihawk.browser_server). A long text still takes minutes, so a text longer than the limit
+# (max_typed_chars, 0 for none) is not typed: the model is asked for a shorter one.
 TYPED_RULE = """\
-- The browser types about three characters a second. Keep every text you type to {limit} characters or fewer: a cover letter
+- The browser types at a person's pace. Keep every text you type to {limit} characters or fewer: a cover letter
   or a long answer is a few plain sentences, never a page."""
 TOO_LONG = (
     "Not typed: that text is {length} characters, and the browser types about three a second. Write it again in {limit} characters "
@@ -814,6 +816,7 @@ async def run_on_page(
     account: tuple[str, str] | None = None,
     pictures: bool = True,
     typed_limit: int = 0,
+    typing_wpm: int = 0,
 ) -> Outcome:
     brief = (
         f"The form: {job.apply_url}\nThe job: {job.title} at {job.company}\nThe CV file to upload: {cv_file}\n"
@@ -947,7 +950,7 @@ async def _open_browser(session: Browser, profile: Path) -> None:
 SECRET_VARIABLE = re.compile(r"API_KEY$|_SECRET|_TOKEN$|^AWS_|^AZURE_|^GOOGLE_APPLICATION_CREDENTIALS$", re.IGNORECASE)
 
 
-def server_parameters(upload_dir: Path, home: Path) -> StdioServerParameters:
+def server_parameters(upload_dir: Path, home: Path, typing_wpm: int = 0) -> StdioServerParameters:
     # The browser is given the environment without the providers' keys: nothing it does needs them.
     environment = {
         **{name: value for name, value in os.environ.items() if not SECRET_VARIABLE.search(name)},
@@ -957,17 +960,21 @@ def server_parameters(upload_dir: Path, home: Path) -> StdioServerParameters:
         # The person sees the window: what is done in their name happens in front of them.
         "STEALTHFOX_HEADLESS": "0",
     }
-    return StdioServerParameters(command=sys.executable, args=["-m", "invisible_playwright_mcp"], env=environment)
+    if not typing_wpm:
+        return StdioServerParameters(command=sys.executable, args=["-m", "invisible_playwright_mcp"], env=environment)
+    # The same server, its typing hand moved to the person's pace (aihawk.browser_server).
+    environment[WPM_VARIABLE] = str(typing_wpm)
+    return StdioServerParameters(command=sys.executable, args=["-m", "aihawk.browser_server"], env=environment)
 
 
 @asynccontextmanager
-async def _server(upload_dir: Path, home: Path) -> AsyncIterator[tuple[Browser, str]]:
+async def _server(upload_dir: Path, home: Path, typing_wpm: int = 0) -> AsyncIterator[tuple[Browser, str]]:
     """The browser server, started: a session on it, and the instructions it gives about driving a page."""
     home.mkdir(parents=True, exist_ok=True)
     try:
         # The server's own messages go to a file: on the person's terminal they would draw over the screen.
         with (home / "server.log").open("a", encoding="utf-8") as server_log:
-            async with stdio_client(server_parameters(upload_dir, home), errlog=server_log) as (read, write), ClientSession(read, write) as session:
+            async with stdio_client(server_parameters(upload_dir, home, typing_wpm), errlog=server_log) as (read, write), ClientSession(read, write) as session:
                 started = await session.initialize()
                 yield _Patient(session), started.instructions or ""
     except ExceptionGroup as group:
@@ -991,6 +998,7 @@ async def apply_to_job(
     account: tuple[str, str] | None = None,
     pictures: bool = True,
     typed_limit: int = 0,
+    typing_wpm: int = 0,
 ) -> Outcome:
     """Open the browser on the person's profile, fill the job's form and send it: the person's selection and Enter came before."""
     # Without the profile: the application before this one closed the browser a moment ago, and its lock may not be gone yet. The
@@ -998,7 +1006,7 @@ async def apply_to_job(
     if blockers := browser_blockers():
         return Outcome("blocked", blockers[0].words, reason=blockers[0].name)
     shot = data_dir / "proofs" / f"{safe_name(job.id)}.png"
-    async with _server(cv_file.parent, data_dir / "browser") as (session, page_rules):
+    async with _server(cv_file.parent, data_dir / "browser", typing_wpm) as (session, page_rules):
         listed = await session.list_tools()
         tools = [
             {"type": "function", "function": {"name": tool.name, "description": tool.description or tool.name, "parameters": tool.inputSchema}}

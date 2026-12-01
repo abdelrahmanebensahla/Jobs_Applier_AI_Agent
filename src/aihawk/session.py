@@ -338,7 +338,7 @@ class Session:
             cv_file = self._cv_for(item)
             outcome = await apply_to_job(
                 self.client, self.config.model, job, cv, answers, cv_file, self.config.data_dir, self.config.browser_profile, guidance, account,
-                sees_pictures(self.config.model, self.config.vision), self.config.max_typed_chars)
+                sees_pictures(self.config.model, self.config.vision), self.config.max_typed_chars, self.config.typing_wpm)
         except Exception as error:
             # One job's failure is reported and recorded; the next job still runs.
             if refused(error):
