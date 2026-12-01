@@ -68,9 +68,10 @@ def test_the_browser_server_is_started_at_the_pace(tmp_path: Path) -> None:
     fast = server_parameters(tmp_path, tmp_path, 80)
     assert fast.args == ["-m", "aihawk.browser_server"]
     assert fast.env[WPM_VARIABLE] == "80"
-    own = server_parameters(tmp_path, tmp_path, 0)
-    assert own.args == ["-m", "invisible_playwright_mcp"]
-    assert WPM_VARIABLE not in own.env
+    assert browser_server.INSTANT_VARIABLE not in fast.env
+    at_once = server_parameters(tmp_path, tmp_path, 0)
+    assert at_once.args == ["-m", "aihawk.browser_server"]
+    assert at_once.env[browser_server.INSTANT_VARIABLE] == "1"
 
 
 def test_the_pace_is_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -80,8 +81,8 @@ def test_the_pace_is_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) 
     assert browser_server.wpm_from_environment() == 0
 
 
-def test_typing_wpm_is_80_unless_set(tmp_path: Path) -> None:
-    assert load_config(tmp_path).typing_wpm == 80
+def test_typing_wpm_is_0_for_instant_unless_set(tmp_path: Path) -> None:
+    assert load_config(tmp_path).typing_wpm == 0
     (tmp_path / "aihawk.yaml").write_text("typing_wpm: 0\n", encoding="utf-8")
     assert load_config(tmp_path).typing_wpm == 0
     (tmp_path / "aihawk.yaml").write_text("typing_wpm: 100\n", encoding="utf-8")
@@ -134,3 +135,13 @@ def test_short_typing_wpm_is_200_unless_set(tmp_path: Path) -> None:
     (tmp_path / "aihawk.yaml").write_text("short_typing_wpm: 400\n", encoding="utf-8")
     with pytest.raises(ConfigError, match="short_typing_wpm"):
         load_config(tmp_path)
+
+
+def test_instant_typing_types_every_key_a_couple_of_milliseconds_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(behaviour, "plan_typing", behaviour.plan_typing)
+    persona = behaviour.TypingPersona.from_seed(7)
+    assert browser_server.set_instant()
+    plan = behaviour.plan_typing(LETTER, persona, nonce=1)
+    assert len(plan) == len(LETTER)
+    # The whole letter of some 250 characters in about a second, against about a minute at a person's pace.
+    assert sum(down + after for down, after in plan) < 1200

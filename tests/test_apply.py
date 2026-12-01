@@ -1324,3 +1324,29 @@ def test_with_tracing_each_turn_and_call_has_its_time(tmp_path: Path, monkeypatc
     assert re.search(r"   model \d+\.\ds, [\d,]+ tokens in, [\d,]+ out, \d+ call\(s\)", trace)
     assert re.search(r"<- \d+\.\ds ", trace)
     assert "== timing:" in trace
+
+
+def test_a_form_that_runs_past_its_turns_or_tokens_is_ended_unsent(tmp_path: Path) -> None:
+    from aihawk.apply import LIMITS, TOO_LONG_A_FORM, Limits
+
+    def model_with(tokens: int) -> ScriptedModel:
+        model = ScriptedModel(*[[tool_call("browser_read_text", f"c{n}", selector=f"#part{n}")] for n in range(40)])
+        create = model.complete
+
+        async def counted(**request: Any) -> Any:
+            answer = await create(**request)
+            answer.usage = SimpleNamespace(prompt_tokens=tokens, completion_tokens=5, prompt_tokens_details=None)
+            return answer
+
+        model.complete = counted
+        return model
+
+    token = LIMITS.set(Limits(turns=6, tokens=10_000))
+    try:
+        by_turns = run(model_with(100), ScriptedBrowser(), tmp_path / "a.png")
+        by_tokens = run(model_with(4_000), ScriptedBrowser(), tmp_path / "b.png")
+    finally:
+        LIMITS.reset(token)
+    assert (by_turns.status, by_turns.reason, by_turns.steps) == ("blocked", TOO_LONG_A_FORM, 6)
+    assert (by_tokens.reason, by_tokens.steps) == (TOO_LONG_A_FORM, 3)
+    assert "left for you" in by_turns.summary

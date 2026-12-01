@@ -19,6 +19,10 @@ import sys
 from typing import Any
 
 WPM_VARIABLE = "AIHAWK_TYPING_WPM"
+# Set to 1: every key goes in at once, a couple of milliseconds apart, with no rhythm and no stops to think.
+INSTANT_VARIABLE = "AIHAWK_INSTANT_TYPING"
+# The hold and the gap of each key typed at once, in milliseconds: one key after another, but some hundred a second.
+INSTANT_MS = 2.0
 SHORT_WPM_VARIABLE = "AIHAWK_SHORT_TYPING_WPM"
 # A text this long or shorter is a short field: a name, an email, a phone number, a link, a city, a number.
 SHORT_CHARS = 60
@@ -121,6 +125,29 @@ def set_short_pace(wpm: int) -> bool:
     return True
 
 
+def instant(plan: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """A plan with every key held and followed by INSTANT_MS: the same keys, as fast as the page takes them."""
+    return [(INSTANT_MS, INSTANT_MS) for _ in plan]
+
+
+def set_instant() -> bool:
+    """Make every text the server types go in at once. False, and the engine's own pace, if its shape changed."""
+    try:
+        from invisible_core.juggler import _behaviour
+
+        planned = _behaviour.plan_typing
+        instant(planned("Ada Rossi", _behaviour.TypingPersona.from_seed(1)))
+    except Exception as error:  # noqa: BLE001 - a newer engine types at its own pace rather than not starting
+        print(f"aihawk: typing stays at the browser's own pace, the typing plan could not be changed: {error!r}", file=sys.stderr)
+        return False
+
+    def plan_typing(text: str, persona: Any, *args: Any, **kwargs: Any) -> Any:
+        return instant(planned(text, persona, *args, **kwargs))
+
+    _behaviour.plan_typing = plan_typing
+    return True
+
+
 def wpm_from_environment(variable: str = WPM_VARIABLE) -> int:
     try:
         return max(int(os.environ.get(variable, "0")), 0)
@@ -129,9 +156,11 @@ def wpm_from_environment(variable: str = WPM_VARIABLE) -> int:
 
 
 def main() -> None:
-    if wpm := wpm_from_environment():
+    if os.environ.get(INSTANT_VARIABLE) == "1":
+        set_instant()
+    elif wpm := wpm_from_environment():
         set_pace(wpm)
-    if short := wpm_from_environment(SHORT_WPM_VARIABLE):
+    if os.environ.get(INSTANT_VARIABLE) != "1" and (short := wpm_from_environment(SHORT_WPM_VARIABLE)):
         set_short_pace(short)
     from invisible_playwright_mcp.cli import main as serve
 

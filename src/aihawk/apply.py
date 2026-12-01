@@ -30,7 +30,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, TextContent
 
-from aihawk.browser_server import SHORT_WPM_VARIABLE, WPM_VARIABLE
+from aihawk.browser_server import INSTANT_VARIABLE, SHORT_WPM_VARIABLE, WPM_VARIABLE
 from aihawk.config import DRY_RUN_ENV, dry_run
 from aihawk.database import Job
 from aihawk.form_tools import form_tools
@@ -59,6 +59,7 @@ NO_CODE = "No code arrived in the mailbox."
 # stops the code makes itself, named below.
 BLOCKED_BY = ("captcha", "login", "closed", "broken_page", "missing_info", "other")
 STUCK = "stuck"
+TOO_LONG_A_FORM = "too_long"
 NO_CODE_REASON = "no_code"
 MAILBOX_SIGNED_OUT = "mailbox_signed_out"
 REFUSED_BY_FORM = "refused_by_form"
@@ -78,6 +79,9 @@ WHY_NOT_SENT = {
     "broken_page": "the page did not work",
     "missing_info": "a required answer is missing: press e, Your answers",
     STUCK: "it went in circles",
+    TOO_LONG_A_FORM: "the form took too many steps",
+    "needs_you": "the site wants you to sign in: press o to open it",
+    "no_form": "no online form: the posting says how to apply",
     NO_CODE_REASON: "no code arrived by mail",
     MAILBOX_SIGNED_OUT: "your mailbox is not signed in",
     NEVER_CLICKED: "the send button did not respond",
@@ -614,6 +618,18 @@ async def _not_one(session: Browser, selector: str) -> str:
     return f"{selector} matches {count} elements on this page, and a click sends only the first. Name the one control that sends the form, then call finish_form again."
 
 
+@dataclass(frozen=True)
+class Limits:
+    """The most a form may take before it is ended unsent: model turns, and tokens sent to the model in all. A form that needs
+    more (an Oracle form took 189 turns and 8.4 million tokens) is one for the person."""
+
+    turns: int = 25
+    tokens: int = 300_000
+
+
+LIMITS: ContextVar[Limits | None] = ContextVar("aihawk_form_limits", default=None)
+
+
 async def fill_form(
     session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, guidance: str = "", page_rules: str = "", pictures: bool = True,
     typed_limit: int = 0,
@@ -626,10 +642,16 @@ async def fill_form(
         tools = [tool for tool in tools if tool["function"]["name"] not in PICTURE_TOOLS]
     watch = _Watch()
     clock = CLOCK.get() or _Clock()
+    limits = LIMITS.get() or Limits()
+    sent = 0
     while True:
+        if watch.turns >= limits.turns or sent >= limits.tokens:
+            why = f"Stopped after {watch.turns} turns and {sent:,} tokens: a form this long is left for you to fill."
+            return _blocked(why, TOO_LONG_A_FORM, watch.turns)
         asked = time.monotonic()
         response = await patiently(lambda: chat(client, model=model, messages=messages, tools=[*tools, FINISH_TOOL]))
         SPEND.note(model, getattr(response, "usage", None))
+        sent += int(getattr(getattr(response, "usage", None), "prompt_tokens", 0) or 0)
         message = response.choices[0].message
         clock.model(time.monotonic() - asked, getattr(response, "usage", None), len(message.tool_calls or []))
         messages.append(message.model_dump(exclude_none=True))
@@ -1199,9 +1221,10 @@ def server_parameters(upload_dir: Path, home: Path, typing_wpm: int = 0, short_t
         # The person sees the window: what is done in their name happens in front of them.
         "STEALTHFOX_HEADLESS": "0",
     }
-    if not typing_wpm and not short_typing_wpm:
-        return StdioServerParameters(command=sys.executable, args=["-m", "invisible_playwright_mcp"], env=environment)
-    # The same server, its typing hand moved to the person's pace, and short fields to theirs (aihawk.browser_server).
+    # The same server, typing at once (typing_wpm 0), or its typing hand moved to the person's pace and short fields to
+    # theirs (aihawk.browser_server).
+    if not typing_wpm:
+        environment[INSTANT_VARIABLE] = "1"
     environment[WPM_VARIABLE] = str(typing_wpm)
     environment[SHORT_WPM_VARIABLE] = str(short_typing_wpm)
     return StdioServerParameters(command=sys.executable, args=["-m", "aihawk.browser_server"], env=environment)
