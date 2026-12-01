@@ -23,7 +23,7 @@ from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
 from aihawk.scoring import NOT_JUDGED, NotAnswering, fits, question, score
-from aihawk.store import SUBMITTED, Store, Stored, write_applied
+from aihawk.store import SUBMITTED, Fit, Store, Stored, write_applied
 from aihawk.telemetry import Telemetry, vendor_of
 
 # The decision model reads the next WIDE postings the search ranked best and scores each of them, ten to a request and six
@@ -237,8 +237,9 @@ class Session:
             log(f"{len(failed):,} of {len(jobs):,} jobs could not be read." + (f" {why}" if why else ""))
             self.store.set_statuses(failed, "passed_over")
         for job, value in zip(jobs, values, strict=True):
-            if isinstance(value, float):
-                self.store.set_score(job.id, score(value))
+            if isinstance(value, Fit):
+                self.store.set_score(job.id, score(value.certainty))
+                self.store.set_fit(job.id, self.config.decision_model, value)
         answered = len(jobs) - len(failed) - sum(unjudged)
         self.telemetry.scored(postings=len(jobs), answered=answered, seconds=round(time.monotonic() - started, 1), scoring_model=self.config.decision_model)
         if any(unjudged):

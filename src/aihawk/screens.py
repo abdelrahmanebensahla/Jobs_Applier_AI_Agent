@@ -20,7 +20,7 @@ from textual.widgets import DataTable, Footer, Input, RichLog, Static
 
 from aihawk.apply import why_not_sent
 from aihawk.llm import money
-from aihawk.store import SENT_MARKS, SUBMITTED, Sent, Stored, sent_word
+from aihawk.store import SENT_MARKS, SUBMITTED, Fit, Sent, Stored, sent_word
 
 
 class Said(RichLog):
@@ -316,6 +316,15 @@ def readable(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def fit_words(score: float | None, fit: Fit) -> str:
+    """What the fit says, one line a kind: the score, then what matches, what is missing, and what rules the job out."""
+    lines = [f"Fit {score:.1f} of 5" if score is not None else f"Fit {round(fit.certainty * 100)}%"]
+    for label, words in (("Matches", fit.matched), ("Missing", fit.missing), ("Blockers", fit.blockers)):
+        if words:
+            lines.append(f"{label}: {', '.join(words)}")
+    return "\n".join(lines)
+
+
 class JobDetails(ModalScreen[None]):
     """The job as its posting says it: the role, the company, where, and the posting's text. Nothing else."""
 
@@ -325,15 +334,18 @@ class JobDetails(ModalScreen[None]):
         Binding("o", "open_link", "Open the posting"),
     ]
 
-    def __init__(self, item: Stored) -> None:
+    def __init__(self, item: Stored, fit: Fit | None = None) -> None:
         super().__init__()
         self.item = item
+        self.fit = fit
 
     def compose(self) -> ComposeResult:
         job = self.item.job
         with Vertical(id="reader"):
             yield Static(Text(job.title), id="question")
             yield Static(Text(" · ".join(part for part in (job.company, job.location) if part)), classes="hint")
+            if self.fit is not None:
+                yield Static(Text(fit_words(self.item.score, self.fit)), id="fit", classes="hint")
             with VerticalScroll(id="text"):
                 yield Static(Text(readable(job.description) or "This posting has no description. You can still apply: the form is filled from your resume."))
             yield Footer()

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -54,6 +55,19 @@ CREATE TABLE IF NOT EXISTS accounts (
 )
 """
 
+# The fit of each scored posting: how sure the decision model is, and the keywords behind it. One row per job, the latest.
+FIT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS fit_scores (
+    job_id TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    certainty REAL NOT NULL,
+    matched TEXT NOT NULL,
+    missing TEXT NOT NULL,
+    blockers TEXT NOT NULL,
+    at TEXT NOT NULL
+)
+"""
+
 ANSWERS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS answers (
     name TEXT PRIMARY KEY,
@@ -91,6 +105,17 @@ LEXICAL_SHARE = 0.5
 # A spreadsheet runs a cell that starts like a formula; such a cell is written as text.
 FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 COLUMNS = ("When", "Company", "Role", "Status", "What the page said", "Posting", "Final address", "Screenshot", "What was filled", "Page text")
+
+
+@dataclass(frozen=True)
+class Fit:
+    """How well a posting fits the CV: how sure the decision model is that it is in line (0 to 1), the posting's keywords the CV
+    shows, the ones it asks for that the CV does not, and the hard requirements the candidate does not meet."""
+
+    certainty: float
+    matched: tuple[str, ...] = field(default_factory=tuple)
+    missing: tuple[str, ...] = field(default_factory=tuple)
+    blockers: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
@@ -170,6 +195,7 @@ class Store:
         self._db.execute(SCHEMA)
         self._db.execute(ANSWERS_SCHEMA)
         self._db.execute(ACCOUNTS_SCHEMA)
+        self._db.execute(FIT_SCHEMA)
         # A store from before the cost was kept gets the column; the rows keep their nulls.
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
         if "cost" not in columns:
@@ -354,6 +380,21 @@ class Store:
     def set_score(self, job_id: str, score: float) -> None:
         self._db.execute("UPDATE jobs SET status = 'scored', score = ?, updated = ? WHERE id = ?", (score, _now(), job_id))
         self._db.commit()
+
+    def set_fit(self, job_id: str, model: str, fit: Fit) -> None:
+        """The fit behind a job's score, replacing an earlier one."""
+        self._db.execute(
+            "INSERT OR REPLACE INTO fit_scores (job_id, model, certainty, matched, missing, blockers, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (job_id, model, fit.certainty, json.dumps(list(fit.matched)), json.dumps(list(fit.missing)), json.dumps(list(fit.blockers)), _now()),
+        )
+        self._db.commit()
+
+    def fit(self, job_id: str) -> Fit | None:
+        """The fit kept for a job; None for one scored before fits were kept, or not scored."""
+        row = self._db.execute("SELECT certainty, matched, missing, blockers FROM fit_scores WHERE job_id = ?", (job_id,)).fetchone()
+        if row is None:
+            return None
+        return Fit(row["certainty"], *(tuple(json.loads(row[name])) for name in ("matched", "missing", "blockers")))
 
     def set_statuses(self, job_ids: list[str], status: str) -> None:
         self._db.executemany("UPDATE jobs SET status = ?, updated = ? WHERE id = ?", [(status, _now(), job_id) for job_id in job_ids])

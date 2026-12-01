@@ -793,7 +793,7 @@ class AIHawk(App[None]):
             if text:
                 self.session.store.set_description(item.job.id, text)
                 item = self.session.store.get(item.job.id) or item
-        self.push_screen(JobDetails(item))
+        self.push_screen(JobDetails(item, self.session.store.fit(item.job.id)))
 
     def action_open_link(self) -> None:
         item = self.current()
