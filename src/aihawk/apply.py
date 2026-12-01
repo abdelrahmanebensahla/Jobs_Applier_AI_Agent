@@ -35,6 +35,7 @@ from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
 from aihawk.store import Proof, safe_name
+from aihawk.text import plain_dashes
 
 OPEN_DEADLINE_S = 900.0
 OPEN_RETRY_S = 10.0
@@ -160,8 +161,8 @@ FINISH_TOOL = {
                     "description": "none when ready. When blocked, what stopped you: captcha (a puzzle or image challenge), "
                     "login (an account you cannot make or sign in to), closed (the posting is closed or gone), broken_page "
                     "(the page does not work), missing_info (a required identifying number, code or street address, a third "
-                    "person's details, or a qualification, licence, clearance or past employer that neither the CV nor the answers "
-                    "give: anything else is worked out, never this), other.",
+                    "person's details, a qualification, licence, clearance or past employer, or work authorization or visa "
+                    "sponsorship, that neither the CV nor the answers give: anything else is worked out, never this), other.",
                 },
                 "summary": {"type": "string", "description": "What you wrote in each field, or why you are blocked."},
                 "submit_selector": {"type": "string", "description": "CSS selector of the control that sends the form; empty unless ready."},
@@ -178,8 +179,8 @@ You fill in one job application form in a browser, for the candidate, from the C
   languages, where the candidate can work. Employers, titles, dates and degrees come from the CV as written.
 - Where they say nothing, give the most plausible answer for this candidate, in the form's language, and do not stop for
   it: the closest list option; a salary that fits the role, seniority and country, or the form's "negotiable" or range
-  option; one month's notice or as soon as possible for notice, start and interview dates; yes to relocating or
-  travelling; the company's careers site as how they heard of the job; a short cover letter from the CV and the
+  option; one month's notice or as soon as possible for notice, start and interview dates; yes to a plain question about
+  relocating or travelling; the company's careers site as how they heard of the job; a short cover letter from the CV and the
   posting; city and country from the CV, the city's main postal code; "prefer not to say" for pronouns or a title;
   otherwise "Please see my attached CV". Leave optional fields empty.
 - Only three things are never guessed, and a required field asking for one ends the form: call finish_form with status
@@ -187,6 +188,14 @@ You fill in one job application form in a browser, for the candidate, from the C
   code, passport, licence or certificate number); a third person's details (a reference's name or contact); a
   qualification, licence, clearance or past employer they do not claim. A yes or no about those, or whether they worked
   for this company, is yes only where the texts say so, else no, and stops nothing.
+- Work authorization, visas and sponsorship are answered only from the answers (work_authorization, needs_sponsorship),
+  never worked out or guessed. A question that rests on something that is not true of the candidate, such as a visa or
+  sponsorship offered to one whose needs_sponsorship is no ("given that we sponsor your visa, could you relocate?"), gets
+  the form's N/A or not-applicable option, or in a text field N/A and why in a few words ("N/A, I do not need visa
+  sponsorship"): never a bare yes or no, which would agree with what is not true. A required question about work
+  authorization or sponsorship that the answers do not settle ends the form: call finish_form with status blocked,
+  blocked_by missing_info, and name the field.
+- Never type an em dash or an en dash: use a comma, a period or a hyphen.
 - Tick the boxes the form requires.
 - Decline optional demographic questions (gender, ethnicity, disability, veteran status) with the form's "prefer not
   to say" option unless the answers text gives an answer.
@@ -290,6 +299,19 @@ class Report:
     stuck: dict[str, Any] | None = None
 
 
+# The browser types each key at a person's pace, about three characters a second (see TYPING_S_PER_CHAR), and that pace is its
+# engine's, which no setting of its server changes: a 2,000-character cover letter took 8 to 13 minutes. What AIHawk can change is
+# how much is typed. A text longer than the limit (max_typed_chars, 0 for none) is not typed: the model is asked for a shorter one.
+TYPED_RULE = """\
+- The browser types about three characters a second. Keep every text you type to {limit} characters or fewer: a cover letter
+  or a long answer is a few plain sentences, never a page."""
+TOO_LONG = (
+    "Not typed: that text is {length} characters, and the browser types about three a second. Write it again in {limit} characters "
+    "or fewer, keeping what matters most, then type it."
+)
+TYPING_TOOL = "browser_type"
+
+
 # The tools that answer with a picture of the page, which a model that reads no images is not given.
 PICTURE_TOOLS = frozenset({"browser_take_screenshot", "browser_watch"})
 NO_PICTURE = "No picture: this model reads text only. Read the page with browser_snapshot, or browser_read_html for the form."
@@ -305,10 +327,11 @@ reading the page again, never by assuming it worked.
 - A captcha, a puzzle or anything that only a picture explains is not for you: call finish_form with status blocked."""
 
 
-def instructions(guidance: str, page_rules: str = "", pictures: bool = True) -> str:
+def instructions(guidance: str, page_rules: str = "", pictures: bool = True, typed_limit: int = 0) -> str:
     """The rules, how the browser server says to drive a page, then what a plugin says about this site. The rules win. A model
     that reads no pictures is told how to do without them, after the server's own way of driving the page."""
-    text = f"{SYSTEM}\n\nHow to drive the page:\n\n{page_rules}" if page_rules else SYSTEM
+    text = SYSTEM if not typed_limit else f"{SYSTEM}\n{TYPED_RULE.format(limit=typed_limit)}"
+    text = f"{text}\n\nHow to drive the page:\n\n{page_rules}" if page_rules else text
     if not pictures:
         text = f"{text}\n\n{TEXT_ONLY}"
     if not guidance:
@@ -487,11 +510,12 @@ async def _not_one(session: Browser, selector: str) -> str:
 
 async def fill_form(
     session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, guidance: str = "", page_rules: str = "", pictures: bool = True,
+    typed_limit: int = 0,
 ) -> Report:
     """The model works on the open page until it calls finish_form; returns how it ended. There is no limit on steps:
     a form takes the steps it needs, and the watch ends a run that goes nowhere. With `pictures` False the model reads the page
     as text alone: it is not given the tools that take a picture, and a picture any other tool answers with is not sent."""
-    messages: list[Any] = [{"role": "system", "content": instructions(guidance, page_rules, pictures)}, {"role": "user", "content": brief}]
+    messages: list[Any] = [{"role": "system", "content": instructions(guidance, page_rules, pictures, typed_limit)}, {"role": "user", "content": brief}]
     if not pictures:
         tools = [tool for tool in tools if tool["function"]["name"] not in PICTURE_TOOLS]
     watch = _Watch()
@@ -524,6 +548,14 @@ async def fill_form(
                     str(arguments.get("status", "")), str(arguments.get("summary", "")), str(arguments.get("submit_selector", "")),
                     str(arguments.get("blocked_by") or ""), bool(arguments.get("made_account")), watch.turns,
                 )
+            if name == TYPING_TOOL and isinstance(arguments.get("text"), str):
+                # Written for the person: never an em dash, whatever the model wrote; and never longer than the limit.
+                arguments["text"] = plain_dashes(arguments["text"])
+                if typed_limit and len(arguments["text"]) > typed_limit:
+                    too_long = TOO_LONG.format(length=len(arguments["text"]), limit=typed_limit)
+                    messages.append({"role": "tool", "tool_call_id": call.id, "content": too_long})
+                    watch.saw(name, arguments, too_long)
+                    continue
             # The plugins say two visits to the mailbox; the code holds the model to it, whatever it reasons.
             if name == "browser_navigate" and watch.one_visit_too_many(str(arguments.get("url", ""))):
                 return _blocked(NO_CODE, NO_CODE_REASON, watch.turns)
@@ -781,6 +813,7 @@ async def run_on_page(
     page_rules: str = "",
     account: tuple[str, str] | None = None,
     pictures: bool = True,
+    typed_limit: int = 0,
 ) -> Outcome:
     brief = (
         f"The form: {job.apply_url}\nThe job: {job.title} at {job.company}\nThe CV file to upload: {cv_file}\n"
@@ -793,7 +826,7 @@ async def run_on_page(
         traced = _Traced(session, shot.parent.parent / "trace.log", _secrets_in(answers))
         traced.note(f"== {job.company}: {job.title} at {job.apply_url}{' (dry run)' if trial else ''}")
         session = traced
-    report = await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures)
+    report = await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
     if tracing:
         traced.note(f"== finish_form: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
     if report.status != "ready" or not report.submit_selector:
@@ -814,7 +847,7 @@ async def run_on_page(
             "details, or a qualification, licence, clearance or past employer that the CV and the answers do not give ends the form "
             "as blocked, with that field named; any other field is worked out."
         )
-        again = await fill_form(session, tools, client, model, refusal, guidance, page_rules, pictures)
+        again = await fill_form(session, tools, client, model, refusal, guidance, page_rules, pictures, typed_limit)
         report = replace(again, steps=report.steps + again.steps, made_account=report.made_account or again.made_account)
         if tracing:
             traced.note(f"== finish_form again: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
@@ -957,6 +990,7 @@ async def apply_to_job(
     guidance: str = "",
     account: tuple[str, str] | None = None,
     pictures: bool = True,
+    typed_limit: int = 0,
 ) -> Outcome:
     """Open the browser on the person's profile, fill the job's form and send it: the person's selection and Enter came before."""
     # Without the profile: the application before this one closed the browser a moment ago, and its lock may not be gone yet. The
@@ -976,7 +1010,7 @@ async def apply_to_job(
             navigated = await session.call_tool("browser_navigate", {"url": job.apply_url})
             if navigated.isError:
                 return Outcome("blocked", f"the form did not load: {tool_text(navigated)}", reason=FORM_NOT_LOADED)
-            return await run_on_page(session, tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account, pictures)
+            return await run_on_page(session, tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account, pictures, typed_limit)
         finally:
             await session.call_tool("browser_close", {})
 

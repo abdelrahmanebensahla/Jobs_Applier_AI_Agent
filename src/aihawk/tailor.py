@@ -20,6 +20,7 @@ from aihawk.database import Job
 from aihawk.llm import Gateway, structured
 from aihawk.scoring import DESCRIPTION_CHARS, fits
 from aihawk.store import Fit
+from aihawk.text import plain_everywhere
 
 MAX_PASSES = 3
 # A tailored resume this sure a fit is not rewritten again.
@@ -64,7 +65,8 @@ You may:
 You must not:
 - add any skill, tool, technology, number, employer, title, date, degree, certification or achievement the resume does not state;
 - change the name, the contact details, or any job's title, company, location or dates, or any degree, school or dates;
-- leave out a job or a school.
+- leave out a job or a school;
+- write an em dash or an en dash: use a comma, a period or a hyphen.
 A keyword the posting asks for that the resume does not show stays out, however much it would help: an invented line costs the
 candidate the job when it is found.
 
@@ -271,7 +273,8 @@ async def tailor(
     standing = fit
     drafts = 0
     for drafts in range(1, passes + 1):
-        draft = await structured(client, model, REWRITE_SYSTEM, rewrite_prompt(base, job, standing, told), "tailored_resume", RESUME_SCHEMA)
+        # Written for the person: never an em dash, whatever the model wrote.
+        draft = plain_everywhere(await structured(client, model, REWRITE_SYSTEM, rewrite_prompt(base, job, standing, told), "tailored_resume", RESUME_SCHEMA))
         claims = new_claims(base, draft, cv, fit.missing if fit else ())
         if claims:
             refused += claims
@@ -290,5 +293,5 @@ async def tailor(
         standing, told = scored, []
     said = tuple(dict.fromkeys(refused))
     if best is None:
-        return Tailored(base, fit, drafts, said, base=True)
+        return Tailored(plain_everywhere(base), fit, drafts, said, base=True)
     return Tailored(best[0], best[1], drafts, said)

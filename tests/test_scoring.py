@@ -196,7 +196,7 @@ def test_an_account_with_no_credit_is_told_in_plain_words_and_what_to_do() -> No
     error = status_error(BadRequestError, 400, "credit", {"error": {"type": "invalid_request_error", "message": "Your credit balance is too low"}})
     error.llm_provider = "anthropic"  # type: ignore[attr-defined]
     words = explain(error)
-    assert words.startswith("Your Anthropic account has no credit or quota left. Add some at https://console.anthropic.com/settings/keys")
+    assert words.startswith("Your Anthropic account has no credit or quota left. Add some at https://console.anthropic.com/settings/billing")
 
 
 def test_the_decision_model_has_a_default_and_is_settable_in_the_settings(tmp_path: Path) -> None:

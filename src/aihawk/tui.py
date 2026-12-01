@@ -75,6 +75,16 @@ KEY_CHOICE_BODY = (
     "Your settings use {model}. AIHawk calls {provider} straight from this computer with your own key: each application costs "
     "a few cents there. For another provider, or a model on this computer with Ollama, set the models in aihawk.yaml."
 )
+# Asked once, before the first applications: the forms answer sponsorship questions from it alone.
+NEEDS_SPONSORSHIP, WORK_AUTHORIZATION = "needs_sponsorship", "work_authorization"
+RIGHTS_QUESTION = "Do you need visa sponsorship to work in these jobs?"
+RIGHTS_BODY = (
+    "Forms ask it in many ways, some of them tricky (\"given that we sponsor your visa, could you relocate?\"). AIHawk answers "
+    "every one from what you say here, and never guesses."
+)
+RIGHTS_CHOICES = [("no", "No, I can already work there"), ("yes", "Yes, I need sponsorship"), ("later", "Later")]
+RIGHTS_WHERE = "Where can you work without a new visa?"
+RIGHTS_LATER = "Left for later: a form that asks about visas or sponsorship stops and says so. Add it in Settings (e), or answer next time."
 KEY_CHOICES = [("open", "Open the key page"), ("have", "I have a key"), ("later", "Later")]
 KEY_CHOICE_HINT = "↑ ↓ choose · Enter picks · Esc later"
 KEY_CHOICE_ADDRESS = "Key page: {page}"
@@ -194,6 +204,8 @@ class AIHawk(App[None]):
         self.signing_in = False
         # Whether the person left the mail for later in this run: a site's code is asked about once, not at every application.
         self.mail_left = False
+        # The question about visa sponsorship, left for later with Esc: not asked again until AIHawk opens again.
+        self.rights_left = False
         # Whether the mail was asked about at the start of this run: a start made again (a new resume, a setting) does not ask twice.
         self.mail_asked = False
         # Why the key is being asked for again, for the question to say; and whether the start stopped for want of one.
@@ -1089,6 +1101,7 @@ class AIHawk(App[None]):
         ready = [item for item in chosen if self.can_send(item)]
         if not ready:
             return
+        await self.ask_work_rights()
         if not await self.push_screen_wait(SendBatch(ready)):
             self.say("Nothing was sent.")
             return
@@ -1104,6 +1117,28 @@ class AIHawk(App[None]):
             self.say(self.summary(list(ended.values())))
         # The applications used some of what lay ahead: fill it again, as a cursor move would.
         self.keep_ahead()
+
+    async def ask_work_rights(self) -> None:
+        """Whether the person needs visa sponsorship, asked once before the first applications and kept with the answers: the
+        forms answer every sponsorship and work authorization question from it, and never guess. Esc leaves it for later; a form
+        that then asks such a question stops as missing information."""
+        store = self.session.store
+        if self.rights_left or NEEDS_SPONSORSHIP in store.answers():
+            return
+        choice = await self.push_screen_wait(Choice(RIGHTS_QUESTION, RIGHTS_BODY, RIGHTS_CHOICES, KEY_CHOICE_HINT))
+        if choice not in ("no", "yes"):
+            self.rights_left = True
+            self.say(RIGHTS_LATER)
+            return
+        where = ", ".join(self.session.config.filters.locations[-1:]) or ""
+        answer = await self.push_screen_wait(
+            TextPrompt(RIGHTS_WHERE, value=where, placeholder="United States", hint="Enter saves · Esc skips")
+        )
+        store.set_answer(NEEDS_SPONSORSHIP, choice)
+        if answer and answer.strip():
+            sponsorship = "without visa sponsorship" if choice == "no" else "with visa sponsorship"
+            store.set_answer(WORK_AUTHORIZATION, f"Authorized to work in {answer.strip()} {sponsorship}")
+        self.say("Saved with your answers: forms answer visa and sponsorship questions from it. Change it in Settings (e).")
 
     @staticmethod
     def summary(outcomes: list[Outcome]) -> str:
