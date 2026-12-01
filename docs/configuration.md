@@ -14,6 +14,21 @@ Each model is named `provider/model`, as [LiteLLM](https://docs.litellm.ai/docs/
 
 A provider's key is read from its own variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, ...). Without one, AIHawk asks for it at the start, checks it with one tiny request, and keeps it in `keys.yaml` in the AIHawk folder, one line per provider, readable by you alone. The three models can come from different providers: each one's key is asked for. Ollama, LM Studio and vLLM need no key; Bedrock and Vertex AI use your cloud's own sign-in.
 
+## Models that read no images
+
+DeepSeek (`deepseek/deepseek-chat`, key in `DEEPSEEK_API_KEY`) and most local models read no pictures. With such a forms model, or `vision: off`, the form is filled from the page's text alone: the model is not given the screenshot tools, a picture another tool answers with is replaced by a note, and the model is told to read the page with `browser_snapshot` (each element's role, name, state and selector) and to check each step by reading it again. Everything else is as before, and the proof screenshot of each application is still kept for you.
+
+What gets less reliable without pictures:
+
+- **Custom dropdowns** (built from divs, not a `<select>`): the model opens them, reads the options from the next snapshot and clicks one. Sites that draw the options only on hover, or in a list that loads as you scroll, fail more often.
+- **File uploads**: the upload itself is the same tool. Only the check differs: the model looks for the file's name in the text, and a site that shows the upload only as an icon looks unfinished to it.
+- **Captchas** and anything only a picture explains (a slider puzzle, "click the traffic lights"): the form ends as blocked, never guessed.
+- **Layout**: a field whose label is only placed beside it, with no `for`, `aria-label` or nearby text in the markup, is harder to match.
+
+Try one with `AIHAWK_DRY_RUN=1` first: the form is filled and nothing is sent, and `data/trace.log` shows every step.
+
+An endpoint that refuses a JSON schema for an answer (DeepSeek documents only plain JSON objects) is asked once and then for plain JSON with the schema in the instructions.
+
 ## What it costs
 
 AIHawk counts the tokens of every model call and prices them with LiteLLM's price list. The details of each application, on `s`, say what it cost. A model LiteLLM does not price, such as a local one, is counted as a call of unknown cost.
@@ -35,6 +50,7 @@ What the forms are told about you beyond the CV (email, phone, location, links, 
 | `quick_model` | `anthropic/claude-haiku-5-5` | Writes the search plan from your CV, and the other short calls of a search. |
 | `decision_model` | `anthropic/claude-haiku-5-5` | Answers for each posting how sure it is that the job is in line with you, from 0 to 100; that makes the score, from 1 to 5. Ten postings go in one request. |
 | `api_base` | empty | The address of a provider that is not at its default one, by provider: `{ollama: http://192.168.1.20:11434}`. A router's address is refused. |
+| `vision` | `auto` | Whether the forms model is shown screenshots of the page. `auto` asks LiteLLM whether the model reads images, and a model it does not know reads text only. `on` or `off` says so yourself, for example `on` for a local vision model. Off, the model reads the page as text: see "Models that read no images" below. |
 | `filters.include` | empty | Title words to search for. With no `plan`, each word is one title. AIHawk asks for a resume until there is a CV and at least one of these. Reading a resume writes this and `plan`, and the Settings screen does not offer them: a different search comes from a different resume. |
 | `filters.exclude` | empty | Whole words: a posting whose title has one of them is left out. |
 | `filters.locations` | empty | Places a posting's location must name, as whole words. |

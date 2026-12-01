@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Forms on models that read no images, such as DeepSeek.** A forms model LiteLLM does not know to read images (or `vision: off`) fills the form from the page's text: no screenshot tools, a picture another tool answers with becomes a note, and the rules say to read the page with `browser_snapshot` and check each step by reading again. A model that reads images is unchanged. New setting `vision` (auto, on, off). An endpoint that refuses a JSON schema for the answer (DeepSeek documents only plain JSON objects) is asked for plain JSON with the schema in the instructions from then on.
 - **Any LLM provider, no router.** Model calls go through LiteLLM, straight from this computer to the provider named in each model (`anthropic/...`, `openai/...`, `gemini/...`, `ollama/...` and the rest), with the person's own key. OrcaRouter is gone: its address, its key, its balance page, its cost records and its error codes. A model or `api_base` that names a router (OpenRouter, OrcaRouter) is refused in the settings.
 - Keys are kept per provider in `keys.yaml`, or read from the provider's own variable. The start asks for each provider in use that has none, and names its key page; a local model asks for nothing. The browser gets no variable that holds a key or cloud credentials.
 - The score of each posting comes from a JSON answer of the decision model, ten postings to a request, six requests at once, in place of the Jev endpoint only OrcaRouter served. The score is still how sure the yes is, from 1 to 5.
