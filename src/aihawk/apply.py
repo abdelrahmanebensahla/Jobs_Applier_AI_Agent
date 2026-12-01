@@ -1,7 +1,8 @@
 """Filling a job's application form with the model, through invisible-playwright-mcp.
 
 The model fills every field from the CV and the answers file, working out what they imply, and names the send control. The
-person's selection and one Enter is the yes, and AIHawk clicks that control and keeps what the page said.
+person's selection and one Enter start the batch; then each filled form waits for the person to read it and say Send, Skip or
+what to change (review_minutes), and only Send has AIHawk click that control and keep what the page said.
 """
 
 from __future__ import annotations
@@ -66,6 +67,8 @@ DRY_RUN = "dry_run"
 FORM_NOT_LOADED = "form_not_loaded"
 BROWSER_DID_NOT_OPEN = "browser_did_not_open"
 BROWSER_NOT_READY = "browser_not_ready"
+SKIPPED_AT_REVIEW = "skipped_at_review"
+REVIEW_TIMED_OUT = "review_timed_out"
 # Why a job was not sent, in a person's words: for the line after each application and for the list of what was sent. One place,
 # so the two never say it differently. A reason that is not here is an error's name (the AI service's), or a stop the model chose.
 WHY_NOT_SENT = {
@@ -83,6 +86,8 @@ WHY_NOT_SENT = {
     BROWSER_NOT_READY: "the browser took too long to start",
     REFUSED_BY_FORM: "the form refused it",
     DRY_RUN: "it was a trial, nothing is sent",
+    SKIPPED_AT_REVIEW: "you skipped it at review",
+    REVIEW_TIMED_OUT: "no answer at review in time",
     "other": "the form could not be filled",
     "no_credit": "your AI provider account has no credit or quota left",
     "no_access": "your AI provider refused this key for the request",
@@ -303,6 +308,91 @@ class Report:
     made_account: bool = False
     steps: int = 0
     stuck: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class Review:
+    """A filled form, as the person reads it before anything is sent: the job, every field the page shows with what is in it,
+    and the model's own summary. `changes` counts the changes already asked for on this form."""
+
+    company: str
+    title: str
+    url: str
+    fields: tuple[tuple[str, str], ...]
+    summary: str
+    changes: int = 0
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What the person said about a filled form: send, skip, or change (with what to change, in their words)."""
+
+    action: str
+    change: str = ""
+
+
+Reviewer = Callable[[Review], Awaitable[Verdict]]
+
+# The fields a person would read on the filled form: each visible field with its label and what is in it. A box that is not
+# ticked and an empty field that is not required say nothing and are left out; a password shows that it is there, never itself.
+FILLED_FIELDS = r"""(() => {
+  const clean = t => String(t || '').replace(/[\u2731*]/g, '').replace(/\s+/g, ' ').trim();
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const named = el => {
+    let text = (el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') || '';
+    const by = el.getAttribute('aria-labelledby');
+    if (!text && by) text = by.split(/\s+/).map(id => (document.getElementById(id) || {}).innerText || '').join(' ');
+    return clean(text || el.placeholder || el.name || el.id).slice(0, 80);
+  };
+  const group = el => {
+    const set = el.closest('fieldset, [role=radiogroup], [role=group]');
+    const legend = set && (set.querySelector('legend') || set.querySelector('label, [id$=label]'));
+    return clean((legend && legend.innerText) || (set && set.getAttribute('aria-label')) || el.name).slice(0, 80);
+  };
+  const out = [];
+  const seen = new Set();
+  for (const el of document.querySelectorAll('input, select, textarea, [contenteditable=true]')) {
+    const type = (el.type || '').toLowerCase();
+    if (['hidden', 'submit', 'button', 'reset', 'image'].includes(type)) continue;
+    if (type !== 'file' && !shown(el)) continue;
+    let label = named(el);
+    let value = '';
+    if (type === 'radio') { if (!el.checked) continue; value = named(el) || el.value; label = group(el); }
+    else if (type === 'checkbox') { if (!el.checked) continue; value = 'ticked'; }
+    else if (type === 'file') value = Array.from(el.files || []).map(f => f.name).join(', ');
+    else if (type === 'password') value = el.value ? '(set, not shown)' : '';
+    else if (el.tagName === 'SELECT') value = el.value && el.selectedIndex >= 0 ? el.options[el.selectedIndex].text : '';
+    else if (el.isContentEditable) value = el.innerText;
+    else value = el.value;
+    value = clean(value).slice(0, 400);
+    if (!value && !el.required && el.getAttribute('aria-required') !== 'true') continue;
+    const key = label + '\u0000' + value;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push([label || '(no label)', value || '(empty)']);
+    if (out.length >= 80) break;
+  }
+  return out;
+})()"""
+
+# A minute of the wait at review, in seconds: a test makes it short.
+REVIEW_MINUTE_S = 60.0
+
+CHANGE_ASKED = (
+    "\n\nYou filled this form and called finish_form. Before anything was sent, the person read what you filled in and asked for "
+    "this change: {change}\nMake that change on the page, leave every other field as it is, then call finish_form again."
+)
+
+
+async def _filled(session: Browser) -> tuple[tuple[str, str], ...]:
+    """Every field the filled form shows, with what is in it; empty when the page cannot say, and the review shows the summary."""
+    try:
+        fields = json.loads(tool_text(await session.call_tool("browser_evaluate", {"expression": FILLED_FIELDS})))
+    except Exception:  # noqa: BLE001  A page that cannot be asked is still reviewed, by its summary and the window.
+        return ()
+    if not isinstance(fields, list):
+        return ()
+    return tuple((str(pair[0]), str(pair[1])) for pair in fields if isinstance(pair, list) and len(pair) == 2)
 
 
 # The browser types each key at a person's pace: about three characters a second at its own, about seven at the 80 words a minute
@@ -891,6 +981,8 @@ async def run_on_page(
     pictures: bool = True,
     typed_limit: int = 0,
     typing_wpm: int = 0,
+    reviewer: Reviewer | None = None,
+    review_minutes: int = 0,
 ) -> Outcome:
     brief = (
         f"The form: {job.apply_url}\nThe job: {job.title} at {job.company}\nThe CV file to upload: {cv_file}\n"
@@ -906,7 +998,8 @@ async def run_on_page(
     session = traced
     token = CLOCK.set(clock)
     try:
-        return await _run_on_page(session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit)
+        gate = (reviewer, review_minutes, job) if reviewer and review_minutes else None
+        return await _run_on_page(session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit, gate)
     finally:
         CLOCK.reset(token)
         traced.note(clock.summary())
@@ -914,13 +1007,20 @@ async def run_on_page(
 
 async def _run_on_page(
     session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, shot: Path, traced: _Traced, trial: bool,
-    guidance: str, page_rules: str, pictures: bool, typed_limit: int,
+    guidance: str, page_rules: str, pictures: bool, typed_limit: int, gate: tuple[Reviewer, int, Job] | None = None,
 ) -> Outcome:
+    async def refill(text: str, before: Report) -> Report:
+        again = await fill_form(session, tools, client, model, text, guidance, page_rules, pictures, typed_limit)
+        return replace(again, steps=before.steps + again.steps, made_account=before.made_account or again.made_account)
+
     report = await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
     traced.note(f"== finish_form: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
     if report.status != "ready" or not report.submit_selector:
-        reason = "other" if report.blocked_by in ("", "none") else report.blocked_by
-        return Outcome("blocked", report.summary, made_account=report.made_account, reason=reason, steps=report.steps, stuck=report.stuck)
+        return _not_ready(report)
+    if gate:
+        report, stopped = await _approved(session, report, lambda change, now: refill(brief + CHANGE_ASKED.format(change=change), now), gate, shot, traced)
+        if stopped:
+            return stopped
     if trial:
         # A trial of the flow: the form is filled and the send control named, and nothing leaves for the employer.
         url, screenshot = await _where(session, shot)
@@ -936,14 +1036,58 @@ async def _run_on_page(
             "details, or a qualification, licence, clearance or past employer that the CV and the answers do not give ends the form "
             "as blocked, with that field named; any other field is worked out."
         )
-        again = await fill_form(session, tools, client, model, refusal, guidance, page_rules, pictures, typed_limit)
-        report = replace(again, steps=report.steps + again.steps, made_account=report.made_account or again.made_account)
+        report = await refill(refusal, report)
         traced.note(f"== finish_form again: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
         if report.status != "ready" or not report.submit_selector:
             reason = "other" if report.blocked_by in ("", "none") else report.blocked_by
             return replace(sent, status="blocked", summary=report.summary, reason=reason, made_account=report.made_account, steps=report.steps, invalid="", stuck=report.stuck)
+        if gate:
+            # The fields changed since the person said send: they see the form again before the second click.
+            report, stopped = await _approved(session, report, lambda change, now: refill(refusal + CHANGE_ASKED.format(change=change), now), gate, shot, traced)
+            if stopped:
+                return stopped
         sent = await submit_and_verify(session, client, model, report.submit_selector, report.summary, guidance, shot)
     return replace(sent, made_account=report.made_account, steps=report.steps, invalid="")
+
+
+def _not_ready(report: Report) -> Outcome:
+    """A form the model ended without a send control: blocked, by what it named."""
+    reason = "other" if report.blocked_by in ("", "none") else report.blocked_by
+    return Outcome("blocked", report.summary, made_account=report.made_account, reason=reason, steps=report.steps, stuck=report.stuck)
+
+
+async def _approved(
+    session: Browser, report: Report, refill: Callable[[str, Report], Awaitable[Report]], gate: tuple[Reviewer, int, Job], shot: Path, traced: _Traced,
+) -> tuple[Report, Outcome | None]:
+    """The person's look at the filled form before the send click: every field and what is in it. Send goes on to the click;
+    a change goes back to the model, and the form is shown again; Skip, or no answer in `minutes`, ends it with nothing sent and
+    a picture of the form kept. The form as it was approved, and the outcome when it is not to be sent."""
+    reviewer, minutes, job = gate
+    changes = 0
+    while True:
+        review = Review(job.company, job.title, await _address_now(session) or job.apply_url, await _filled(session), report.summary, changes)
+        try:
+            async with asyncio.timeout(minutes * REVIEW_MINUTE_S):
+                verdict = await reviewer(review)
+        except TimeoutError:
+            verdict = None
+        traced.note(f"== review: {verdict.action if verdict else 'no answer'} after {changes} change{'' if changes == 1 else 's'}")
+        if verdict and verdict.action == "send":
+            return report, None
+        if verdict and verdict.action == "change" and verdict.change.strip():
+            changes += 1
+            report = await refill(verdict.change.strip(), report)
+            traced.note(f"== finish_form after a change: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
+            if report.status != "ready" or not report.submit_selector:
+                return report, _not_ready(report)
+            continue
+        url, screenshot = await _where(session, shot)
+        proof = Proof("", url, "", "", "", screenshot)
+        if verdict is None:
+            words, reason = f"No answer at review in {minutes} minutes, so nothing was sent.", REVIEW_TIMED_OUT
+        else:
+            words, reason = "You skipped it at review, so nothing was sent.", SKIPPED_AT_REVIEW
+        return report, Outcome("blocked", f"{words}\n{report.summary}", proof, made_account=report.made_account, reason=reason, steps=report.steps)
 
 
 def getting_the_browser(answer: str) -> str:
@@ -1086,6 +1230,8 @@ async def apply_to_job(
     typed_limit: int = 0,
     typing_wpm: int = 0,
     short_typing_wpm: int = 0,
+    reviewer: Reviewer | None = None,
+    review_minutes: int = 0,
 ) -> Outcome:
     """Open the browser on the person's profile, fill the job's form and send it: the person's selection and Enter came before."""
     # Without the profile: the application before this one closed the browser a moment ago, and its lock may not be gone yet. The
@@ -1103,7 +1249,10 @@ async def apply_to_job(
             navigated = await session.call_tool("browser_navigate", {"url": job.apply_url})
             if navigated.isError:
                 return Outcome("blocked", f"the form did not load: {tool_text(navigated)}", reason=FORM_NOT_LOADED)
-            return await run_on_page(session, tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account, pictures, typed_limit)
+            return await run_on_page(
+                session, tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account, pictures, typed_limit,
+                reviewer=reviewer, review_minutes=review_minutes,
+            )
         finally:
             await session.call_tool("browser_close", {})
 

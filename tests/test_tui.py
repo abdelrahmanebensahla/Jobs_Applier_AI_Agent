@@ -35,14 +35,14 @@ from textual.widgets import DataTable, Input, RichLog, Static
 import aihawk.tui as tui_module
 from aihawk import apply as apply_module
 from aihawk import session as session_module
-from aihawk.apply import Outcome
+from aihawk.apply import Outcome, Review
 from aihawk.cli import main as cli_main
 from aihawk.config import Config, ConfigError, load_config
 from aihawk.database import Job
 from aihawk.library import Library
 from aihawk.llm import cause, error_name, explain, refused
 from aihawk.profile import import_answers_file, install_resume, read_resume
-from aihawk.screens import Choice, Confirm, JobDetails, Said, SendBatch, SentDetails, SentList, Settings, SignIn, StopSending, TextPrompt, UsageView
+from aihawk.screens import Choice, Confirm, JobDetails, ReviewForm, Said, SendBatch, SentDetails, SentList, Settings, SignIn, StopSending, TextPrompt, UsageView
 from aihawk.session import Session
 from aihawk.store import Proof, Store, Stored
 from aihawk.tui import AIHawk
@@ -1948,7 +1948,7 @@ def test_the_batch_confirmation_says_what_it_will_do_and_the_keys_are_in_the_foo
         async with app.run_test(size=(80, 24)) as pilot:
             await send_batch(app, pilot, ["space"])
             hint = str(app.screen.query_one(".hint", Static).content)
-            assert hint.startswith("AIHawk fills each company's form in the browser with your resume and your answers (e shows them), and sends it in your name.")
+            assert hint.startswith("AIHawk fills each company's form in the browser with your resume and your answers (e shows them), then shows you what it filled in, and nothing is sent until you say so.")
             assert "Enter" not in hint and "Esc" not in hint
             assert "Send" in footer_text(app) and "Cancel" in footer_text(app)
             await pilot.press("escape")
@@ -3337,3 +3337,70 @@ def test_u_shows_the_tokens_and_the_cost(home: Path, resume: Path) -> None:
             assert not isinstance(app.screen, UsageView)
 
     asyncio.run(run())
+
+
+def reviewing_apply(app: AIHawk, said: list[Any], wait_s: float | None = None) -> None:
+    """apply_to_job that shows the person a filled form, as the real one does, and sends only on their Send."""
+
+    async def apply_to_job(client: Any, model: str, job: Any, *rest: Any) -> Outcome:
+        reviewer, minutes = rest[-2], rest[-1]
+        assert reviewer is not None and minutes == 15
+        review = Review(job.company, job.title, job.apply_url, (("First name", "Ada"),), "filled")
+        try:
+            async with asyncio.timeout(wait_s):
+                verdict = await reviewer(review)
+        except TimeoutError:
+            said.append("timeout")
+            return Outcome("blocked", "no answer", reason="review_timed_out")
+        said.append(verdict)
+        return Outcome("submitted", "sent") if verdict.action == "send" else Outcome("blocked", "skipped", reason="skipped_at_review")
+
+    import aihawk.session as session_module
+
+    session_module.apply_to_job = apply_to_job  # type: ignore[assignment]
+
+
+def test_each_filled_form_waits_for_the_persons_enter_before_it_is_sent(home: Path, resume: Path, restored_apply: Any) -> None:
+    said: list[Any] = []
+
+    async def run() -> None:
+        app = scripted_app(home, resume)
+        reviewing_apply(app, said)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await settle(pilot, app)
+            await pilot.press("space", "space", "a")
+            await wait_for_screen(pilot, SendBatch)
+            await pilot.press("enter")
+            await wait_for_screen(pilot, ReviewForm)
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            await wait_for_screen(pilot, ReviewForm)
+            await pilot.press("s")
+            await wait_for_apply(pilot, app)
+            table = app.query_one(DataTable)
+            assert [str(table.get_row_at(index)[0]) for index in range(2)] == ["✓", "✗"]
+
+    asyncio.run(run())
+    assert [verdict.action for verdict in said] == ["send", "skip"]
+
+
+def test_a_form_left_unanswered_leaves_the_screen_with_whatever_was_open_over_it(home: Path, resume: Path, restored_apply: Any) -> None:
+    said: list[Any] = []
+
+    async def run() -> None:
+        app = scripted_app(home, resume)
+        reviewing_apply(app, said, wait_s=1.0)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await settle(pilot, app)
+            await pilot.press("space", "a")
+            await wait_for_screen(pilot, SendBatch)
+            await pilot.press("enter")
+            await wait_for_screen(pilot, ReviewForm)
+            await pilot.press("c")
+            await wait_for_screen(pilot, TextPrompt)
+            await wait_for_apply(pilot, app)
+            await pilot.pause(0.1)
+            assert not isinstance(app.screen, (ReviewForm, TextPrompt))
+
+    asyncio.run(run())
+    assert said == ["timeout"]
