@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from aihawk import errors
-from aihawk.apply import MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, apply_to_job, signed_in, site_of
+from aihawk.apply import MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, apply_to_job, mail_provider, signed_in, site_of
 from aihawk.apply import sign_in as sign_in_browser
 from aihawk.config import Config, ConfigError, key_variable, load_config, provider_name
 from aihawk.database import load_manifest, search
@@ -360,7 +360,8 @@ class Session:
         answers = self.store.answers_text()
         host = site_of(job.apply_url)
         account = self.store.account(host)
-        guidance = _guidance(plugin, always_plugins(self.plugins))
+        email, provider = self.mail()
+        guidance = _guidance(plugin, _mailboxes(always_plugins(self.plugins), provider, email))
         started = time.monotonic()
         # One plain request first: a posting that has closed ends here in a second, with no browser and no AI call.
         if await self._is_closed(item):
@@ -458,6 +459,15 @@ def _guidance(plugin: Plugin | None, everywhere: tuple[Plugin, ...]) -> str:
     says which is which."""
     held = "\n\n".join(extra.instructions for extra in everywhere)
     return "\n\n".join([*([plugin.instructions] if plugin else []), *([f"On every site, not only this one:\n\n{held}"] if held else [])])
+
+
+def _mailboxes(everywhere: tuple[Plugin, ...], provider: str, email: str) -> tuple[Plugin, ...]:
+    """The plugins for every site, with the mailbox the candidate does not use left out: each is sent on every turn of every
+    form. The mailbox is the one the person chose, else the one their address names; with neither, both stay."""
+    mine = provider if provider in MAILBOXES else mail_provider(email)
+    if not mine:
+        return everywhere
+    return tuple(plugin for plugin in everywhere if plugin.name == mine or plugin.name not in MAILBOXES)
 
 
 def _places(config: Config) -> str:

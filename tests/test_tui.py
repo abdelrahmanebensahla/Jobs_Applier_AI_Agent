@@ -786,7 +786,9 @@ def test_the_mail_plugins_join_every_form_after_the_sites_own_and_the_profile_is
 
     asyncio.run(run())
     guidance = calls[0]["guidance"]
-    assert guidance.index("The form is one page") < guidance.index("mail.google.com") < guidance.index("outlook.live.com")
+    # The person chose gmail, so only that mailbox's plugin goes: each is sent on every turn of every form.
+    assert guidance.index("The form is one page") < guidance.index("mail.google.com")
+    assert "outlook.live.com" not in guidance
     assert calls[0]["profile"] == home / "browser-profile"
 
 
