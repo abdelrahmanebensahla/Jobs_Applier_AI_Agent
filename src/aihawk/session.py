@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from aihawk import errors
-from aihawk.apply import MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, apply_to_job, mail_provider, signed_in, site_of
+from aihawk.apply import MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, Reviewer, apply_to_job, mail_provider, signed_in, site_of
 from aihawk.apply import sign_in as sign_in_browser
 from aihawk.config import Config, ConfigError, key_variable, load_config, provider_name
 from aihawk.database import load_manifest, search
@@ -328,14 +328,15 @@ class Session:
 
     async def send(
         self, items: list[Stored], log: Log, begin: Callable[[int, int, Stored], None], done: Callable[[Stored, Outcome], None],
-        note: Callable[[str], None] | None = None,
+        note: Callable[[str], None] | None = None, review: Reviewer | None = None,
     ) -> list[tuple[Stored, Outcome]]:
         """Send each application once; each with what came of it. `begin` is told which one starts, of how many, and `done`
-        what came of each when it ends. `note` is told what an application waits for: a line, and an empty one when it is working again."""
+        what came of each when it ends. `note` is told what an application waits for: a line, and an empty one when it is working again.
+        `review` is shown each filled form before its send click, unless review_minutes is 0."""
         results = []
         for number, item in enumerate(items, 1):
             begin(number, len(items), item)
-            outcome = await self.apply(item, log, note)
+            outcome = await self.apply(item, log, note, review)
             results.append((item, outcome))
             done(item, outcome)
             if outcome.reason in ACCOUNT_CAUSES:
@@ -344,12 +345,12 @@ class Session:
                 break
         return results
 
-    async def apply(self, item: Stored, log: Log, note: Callable[[str], None] | None = None) -> Outcome:
+    async def apply(self, item: Stored, log: Log, note: Callable[[str], None] | None = None, review: Reviewer | None = None) -> Outcome:
         """One application (see _apply), its model calls counted under application and the job."""
         with staged("application", item.job.id):
-            return await self._apply(item, log, note)
+            return await self._apply(item, log, note, review)
 
-    async def _apply(self, item: Stored, log: Log, note: Callable[[str], None] | None = None) -> Outcome:
+    async def _apply(self, item: Stored, log: Log, note: Callable[[str], None] | None = None, review: Reviewer | None = None) -> Outcome:
         """Fill and send one application, once. What the page said is kept with it, and applied.csv is written."""
         if item.status in SUBMITTED:
             raise ConfigError(f"{item.job.company}: already sent, and not sent twice")
@@ -378,7 +379,8 @@ class Session:
             cv_file = self._cv_for(item)
             outcome = await apply_to_job(
                 self.client, self.config.model, job, cv, answers, cv_file, self.config.data_dir, self.config.browser_profile, guidance, account,
-                sees_pictures(self.config.model, self.config.vision), self.config.max_typed_chars, self.config.typing_wpm, self.config.short_typing_wpm)
+                sees_pictures(self.config.model, self.config.vision), self.config.max_typed_chars, self.config.typing_wpm, self.config.short_typing_wpm,
+                review, self.config.review_minutes)
         except Exception as error:
             # One job's failure is reported and recorded; the next job still runs.
             if refused(error):

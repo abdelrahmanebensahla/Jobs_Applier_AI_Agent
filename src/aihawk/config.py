@@ -30,6 +30,10 @@ MAX_TYPING_WPM = 140
 DEFAULT_SHORT_TYPING_WPM = 200
 MAX_SHORT_TYPING_WPM = 300
 DEFAULT_DECISION_MODEL = "anthropic/claude-haiku-5-5"
+# Every filled form waits this long for the person's Send, Skip or Change before anything leaves; unanswered, it is skipped.
+# 0 sends without asking.
+DEFAULT_REVIEW_MINUTES = 15
+MAX_REVIEW_MINUTES = 240
 
 # The variable each provider's key is read from, when it is not PROVIDER_API_KEY.
 KEY_VARIABLES = {
@@ -142,6 +146,8 @@ class Config:
     typing_wpm: int = DEFAULT_TYPING_WPM
     # How fast a short field is typed, in words a minute; 0 for typing_wpm.
     short_typing_wpm: int = DEFAULT_SHORT_TYPING_WPM
+    # How long a filled form waits for the person to look before the send click, in minutes; 0 sends without asking.
+    review_minutes: int = DEFAULT_REVIEW_MINUTES
 
     @property
     def cv(self) -> Path:
@@ -273,6 +279,12 @@ def _typed(value: object) -> int:
 def _wpm(value: object, name: str = "typing_wpm", top: int = MAX_TYPING_WPM, zero: str = "the browser's own pace") -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not (value == 0 or 10 <= value <= top):
         raise ConfigError(f"{name} must be a whole number from 10 to {top} (0 for {zero}), not {value!r}")
+    return value
+
+
+def _review(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= MAX_REVIEW_MINUTES):
+        raise ConfigError(f"review_minutes must be a whole number from 0 to {MAX_REVIEW_MINUTES} (0 sends without asking), not {value!r}")
     return value
 
 
@@ -421,6 +433,7 @@ def load_config(workspace: Path) -> Config:
         max_typed_chars=_typed(raw.get("max_typed_chars", DEFAULT_MAX_TYPED_CHARS)),
         typing_wpm=_wpm(raw.get("typing_wpm", DEFAULT_TYPING_WPM)),
         short_typing_wpm=_wpm(raw.get("short_typing_wpm", DEFAULT_SHORT_TYPING_WPM), "short_typing_wpm", MAX_SHORT_TYPING_WPM, "typing_wpm"),
+        review_minutes=_review(raw.get("review_minutes", DEFAULT_REVIEW_MINUTES)),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),

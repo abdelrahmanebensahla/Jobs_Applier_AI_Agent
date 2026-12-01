@@ -16,10 +16,11 @@ from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
+from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Input, Static
 
 from aihawk import errors
-from aihawk.apply import MAILBOXES, Outcome, mail_provider, why_not_sent
+from aihawk.apply import MAILBOXES, Outcome, Review, Verdict, mail_provider, why_not_sent
 from aihawk.config import ConfigError, key_page, key_variable, provider_name
 from aihawk.database import DatabaseError
 from aihawk.library import LibraryError, Stopped
@@ -31,6 +32,7 @@ from aihawk.screens import (
     Choice,
     Confirm,
     JobDetails,
+    ReviewForm,
     Rows,
     Said,
     SendBatch,
@@ -156,6 +158,7 @@ class AIHawk(App[None]):
     #sent, #settings, #choices { height: auto; max-height: 24; }
     #question { text-style: bold; margin-bottom: 1; }
     #summary { height: auto; max-height: 24; margin: 1 0; }
+    #fields { height: auto; max-height: 30; margin: 1 0; }
     #reader { width: 90%; max-width: 110; height: 90%; padding: 1 2; background: $surface; border: thick $primary; }
     #reader #question { margin-bottom: 0; }
     #text { height: 1fr; margin: 1 0; }
@@ -1205,12 +1208,29 @@ class AIHawk(App[None]):
     async def send(self, items: list[Stored]) -> list[tuple[Stored, Outcome]]:
         """The applications, each with what came of it; a failure is said on the screen, and the batch stops where it failed."""
         try:
-            return await self.session.send(items, self.say, self.started, self.ended, self.waiting_note)
+            return await self.session.send(items, self.say, self.started, self.ended, self.waiting_note, self.review)
         except Exception as error:  # noqa: BLE001  Said on the screen, as in start.
             self.failed(error)
             return []
         finally:
             self.refresh_jobs()
+
+    async def review(self, review: Review) -> Verdict:
+        """The filled form, shown before its send click, and what the person says about it. When the wait for an answer runs out
+        (the application's own timer cancels this), the form and anything over it leave the screen."""
+        screen = ReviewForm(review, self.session.config.review_minutes)
+        self.say(f"{review.company}: filled. Read it and press Enter to send, c to change something, s to skip.", again=True)
+        try:
+            verdict = await self.push_screen_wait(screen)
+        except asyncio.CancelledError:
+            self.drop(screen)
+            raise
+        return verdict or Verdict("skip")
+
+    def drop(self, screen: Screen[object]) -> None:
+        """Take `screen` off, and whatever was opened over it."""
+        while screen in self.screen_stack:
+            self.screen.dismiss(None)
 
     async def mail_then_retry(self, items: list[Stored]) -> list[tuple[Stored, Outcome]]:
         """A site sent a code to the mail and the mailbox was not signed in: the question about it now, the sign-in, then those

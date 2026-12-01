@@ -18,7 +18,7 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Footer, Input, RichLog, Static
 
-from aihawk.apply import why_not_sent
+from aihawk.apply import Review, Verdict, why_not_sent
 from aihawk.llm import money
 from aihawk.scoring import score as score_of
 from aihawk.store import SENT_MARKS, SUBMITTED, Fit, Sent, Stored, Variant, sent_word
@@ -179,7 +179,7 @@ class SendBatch(ModalScreen[bool]):
         with Vertical(id="dialog"):
             yield Static(f"Send {count} application{'' if count == 1 else 's'} now?", id="question", markup=False)
             yield Static(
-                "AIHawk fills each company's form in the browser with your resume and your answers (e shows them), and sends it in your name. A few minutes each.",
+                "AIHawk fills each company's form in the browser with your resume and your answers (e shows them), then shows you what it filled in, and nothing is sent until you say so. A few minutes each.",
                 classes="hint", markup=False,
             )
             with VerticalScroll(id="summary"):
@@ -188,6 +188,68 @@ class SendBatch(ModalScreen[bool]):
 
     def action_answer(self, send: bool) -> None:
         self.dismiss(send)
+
+
+class ReviewForm(ModalScreen[Verdict | None]):
+    """A filled form, before anything leaves: every field with what is in it. Enter sends it, c says what to change, s or Esc
+    skips it. The browser window shows the same form, and a field changed there by hand is sent as it is."""
+
+    BINDINGS: ClassVar = [
+        Binding("enter", "send", "Send"),
+        Binding("c", "change", "Change"),
+        Binding("s,escape", "skip", "Skip"),
+    ]
+
+    def __init__(self, review: Review, minutes: int) -> None:
+        super().__init__()
+        self.review = review
+        self.minutes = minutes
+        self.left = minutes
+
+    def compose(self) -> ComposeResult:
+        review = self.review
+        width = max((len(label) for label, _ in review.fields), default=0)
+        width = min(width, 32)
+        lines = [f"{label[:width]:<{width}}  {value}" for label, value in review.fields] or ["The page did not list its fields: read the form in the browser window."]
+        again = f" (after {review.changes} change{'' if review.changes == 1 else 's'})" if review.changes else ""
+        with Vertical(id="wide"):
+            yield Static(f"Send this to {review.company}?{again}", id="question", markup=False)
+            yield Static(f"{review.title} · {review.url}", classes="hint", markup=False)
+            with VerticalScroll(id="fields"):
+                yield Static("\n".join(lines), markup=False)
+                if review.summary.strip():
+                    yield Static(f"\nAIHawk's note: {' '.join(review.summary.split())}", classes="hint", markup=False)
+            yield Static(self.hint(), id="left", classes="hint", markup=False)
+            yield Footer()
+
+    def hint(self) -> str:
+        return (
+            "Enter sends · c tells AIHawk what to change · s skips. You can also fix a field in the browser window, then press Enter. "
+            f"Unanswered, it is skipped in {self.left} minute{'' if self.left == 1 else 's'}."
+        )
+
+    def on_mount(self) -> None:
+        self.set_interval(60, self.tick)
+
+    def tick(self) -> None:
+        self.left = max(self.left - 1, 0)
+        self.query_one("#left", Static).update(self.hint())
+
+    def action_send(self) -> None:
+        self.dismiss(Verdict("send"))
+
+    def action_skip(self) -> None:
+        self.dismiss(Verdict("skip"))
+
+    def action_change(self) -> None:
+        def asked(change: str | None) -> None:
+            if change and change.strip():
+                self.dismiss(Verdict("change", change.strip()))
+
+        self.app.push_screen(
+            TextPrompt("What should change on this form?", placeholder="salary expectation: 120000", hint="Enter asks AIHawk to change it · Esc goes back"),
+            asked,
+        )
 
 
 def short(text: str) -> str:
