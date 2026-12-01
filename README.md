@@ -53,13 +53,13 @@ Set the provider's own variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_
 Windows, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/feder-cr/Jobs_Applier_AI_Agent/main/run.ps1 | iex
+irm https://raw.githubusercontent.com/abdelrahmanebensahla/Jobs_Applier_AI_Agent/main/run.ps1 | iex
 ```
 
 Linux, and macOS (on a Mac AIHawk finds and scores the jobs, but cannot send applications yet: its browser has no Mac version):
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/feder-cr/Jobs_Applier_AI_Agent/main/run.sh | sh
+curl -LsSf https://raw.githubusercontent.com/abdelrahmanebensahla/Jobs_Applier_AI_Agent/main/run.sh | sh
 ```
 
 The first start downloads about 250 MB and takes a minute or two; after that it opens in seconds, also without a connection. Nothing else needs installing first (on Linux, `curl`). The first application brings the browser, about 430 MB more, and opens it in a window: on Linux that needs a desktop.

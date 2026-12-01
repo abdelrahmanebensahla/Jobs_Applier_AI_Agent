@@ -3,7 +3,7 @@
 
 # AIHawk's code as an archive, not a clone of its repository: a clone needs git, which many computers do not have, and
 # brings the whole history, 180 MB against 7.
-SOURCE="aihawk @ https://github.com/feder-cr/Jobs_Applier_AI_Agent/archive/refs/heads/main.tar.gz"
+SOURCE="aihawk @ https://github.com/abdelrahmanebensahla/Jobs_Applier_AI_Agent/archive/refs/heads/main.tar.gz"
 # Python 3.14: on 3.15, the newest, some of AIHawk's libraries have no ready build yet, and the install stopped to
 # compile them.
 PYTHON=3.14
