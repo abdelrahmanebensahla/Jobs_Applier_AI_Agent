@@ -130,3 +130,32 @@ def test_the_form_stops_at_once_on_an_empty_account_and_asks_no_more() -> None:
     with pytest.raises(BadRequestError):
         asyncio.run(fill_form(Page(), [], model, "deepseek/deepseek-chat", "brief"))  # type: ignore[arg-type]
     assert model.calls == 1
+
+
+def test_the_model_is_told_to_fill_a_whole_page_in_one_reply() -> None:
+    for pictures in (True, False):
+        rules = " ".join(instructions("", "", pictures).split())
+        assert "Fill a page in one turn." in rules and "send all the calls for them together in one reply" in rules
+
+
+def test_a_whole_page_sent_in_one_reply_is_filled_in_order_in_one_turn() -> None:
+    browser = Page()
+    page = [
+        tool_call("browser_type", "1", selector="#name", text="Ada Rossi"),
+        tool_call("browser_type", "2", selector="#email", text="ada@example.org"),
+        tool_call("browser_select_option", "3", selector="#country", values=["Italy"]),
+        tool_call("browser_type", "4", selector="#why", text="Data work — at scale."),
+        tool_call("browser_click", "5", selector="#terms"),
+    ]
+    model = ScriptedModel(page, READY)
+    report = asyncio.run(fill_form(browser, [], model, "m", "brief"))  # type: ignore[arg-type]
+    assert report.status == "ready"
+    # Two model calls in all: the page, then finish_form.
+    assert len(model.requests) == 2
+    done = [(name, arguments.get("selector")) for name, arguments in browser.calls if name != "browser_evaluate"]
+    assert done == [("browser_type", "#name"), ("browser_type", "#email"), ("browser_select_option", "#country"), ("browser_type", "#why"), ("browser_click", "#terms")]
+    # The rules still hold for every call of the batch.
+    assert typed(browser)[-1] == "Data work, at scale."
+    # Each call gets its own answer, in the order sent.
+    answers = [message["tool_call_id"] for message in model.requests[1]["messages"] if isinstance(message, dict) and message.get("role") == "tool"]
+    assert answers == ["1", "2", "3", "4", "5"]

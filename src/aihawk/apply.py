@@ -198,6 +198,11 @@ You fill in one job application form in a browser, for the candidate, from the C
   authorization or sponsorship that the answers do not settle ends the form: call finish_form with status blocked,
   blocked_by missing_info, and name the field.
 - Never type an em dash or an en dash: use a comma, a period or a hyphen.
+- Fill a page in one turn. Read it once, work out the answer to every field you can see, then send all the calls for them
+  together in one reply, top to bottom: each browser_type, browser_select_option, box to tick and the upload. Then read the
+  page once to check them all. A turn of its own is only for what could not go in that reply: a field that appeared after
+  an earlier answer, a custom dropdown whose options must be opened first, or a call that failed. One call per reply when
+  several fields were ready costs the candidate minutes on every form.
 - Tick the boxes the form requires.
 - Decline optional demographic questions (gender, ethnicity, disability, veteran status) with the form's "prefer not
   to say" option unless the answers text gives an answer.
@@ -320,8 +325,8 @@ NO_PICTURE = "No picture: this model reads text only. Read the page with browser
 TEXT_ONLY = """\
 You read text only: no screenshot or picture of the page reaches you, and the tools that take one are not yours. Wherever
 the rules or the instructions below say to look at the page or take a screenshot, read it with browser_snapshot (its
-elements, their roles, names and states) or browser_read_html with mode form instead, and check what an action did by
-reading the page again, never by assuming it worked.
+elements, their roles, names and states) or browser_read_html with mode form instead, and check what your calls did by
+reading the page again after them, never by assuming they worked.
 - A custom dropdown or combobox that is not a <select>: click it, read the page again to find the options it opened, click
   the one that fits, then read the field again to check its value. Typing into it and pressing Enter is the fallback.
 - A field you cannot place by its label: find it with browser_evaluate, by its label's text, its name or its aria-label.
@@ -488,10 +493,14 @@ class _Watch:
     async def _stuck(self, client: Gateway, model: str) -> str:
         """Why the run is going round in circles, when a model reading its last calls is sure of it; "" otherwise."""
         lines = "\n".join(call.line for call in self.calls[-LOOP_CHECK_CALLS:])
+        asked = time.monotonic()
         try:
             verdict = await patiently(lambda: structured(client, model, LOOP_CHECK_SYSTEM, lines, "loop_check", LOOP_CHECK_SCHEMA))
         except Exception:  # noqa: BLE001  A check that fails leaves the run to go on.
             return ""
+        finally:
+            if clock := CLOCK.get():
+                clock.check_s += time.monotonic() - asked
         return str(verdict.get("reason", "")) if verdict.get("stuck") and float(verdict.get("confidence", 0)) >= LOOP_CHECK_SURE else ""
 
 
@@ -521,10 +530,13 @@ async def fill_form(
     if not pictures:
         tools = [tool for tool in tools if tool["function"]["name"] not in PICTURE_TOOLS]
     watch = _Watch()
+    clock = CLOCK.get() or _Clock()
     while True:
+        asked = time.monotonic()
         response = await patiently(lambda: chat(client, model=model, messages=messages, tools=[*tools, FINISH_TOOL]))
         SPEND.note(model, getattr(response, "usage", None))
         message = response.choices[0].message
+        clock.model(time.monotonic() - asked, getattr(response, "usage", None), len(message.tool_calls or []))
         messages.append(message.model_dump(exclude_none=True))
         if not message.tool_calls:
             if why := watch.talked():
@@ -770,13 +782,63 @@ class _Patient:
         return f"The browser has finished typing {into}: {state['kept']} of {state['total']} characters are in the field."
 
 
-class _Traced:
-    """The browser with every call written to a file: what a dry run is for, to see what the model did on a site."""
+@dataclass
+class _Clock:
+    """Where one application's time went: waiting for the model, the loop check, and each browser tool, with how many times
+    each. Kept for every application; its summary goes to trace.log, and with tracing on each step's time does too."""
 
-    def __init__(self, session: Browser, path: Path, secrets: tuple[str, ...]) -> None:
+    started: float = field(default_factory=time.monotonic)
+    model_s: float = 0.0
+    model_calls: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    tool_calls: int = 0
+    check_s: float = 0.0
+    tools: dict[str, list[float]] = field(default_factory=dict)
+    note: Callable[[str], None] = lambda line: None
+
+    def model(self, seconds: float, usage: Any, calls: int) -> None:
+        self.model_s += seconds
+        self.model_calls += 1
+        self.tool_calls += calls
+        taken_in, taken_out = int(getattr(usage, "prompt_tokens", 0) or 0), int(getattr(usage, "completion_tokens", 0) or 0)
+        self.tokens_in += taken_in
+        self.tokens_out += taken_out
+        self.note(f"   model {seconds:.1f}s, {taken_in:,} tokens in, {taken_out:,} out, {calls} call(s)")
+
+    def tool(self, name: str, seconds: float) -> None:
+        count, total = self.tools.get(name, [0, 0.0])
+        self.tools[name] = [count + 1, total + seconds]
+
+    def summary(self) -> str:
+        total = time.monotonic() - self.started
+        tools = sum(seconds for _, seconds in self.tools.values())
+        busiest = sorted(self.tools.items(), key=lambda item: -item[1][1])
+        each = ", ".join(f"{name} {int(count)}x {seconds:.0f}s" for name, (count, seconds) in busiest)
+        per_turn = self.model_s / self.model_calls if self.model_calls else 0.0
+        return (
+            f"== timing: {total:.0f}s in all; model {self.model_s:.0f}s over {self.model_calls} turns ({per_turn:.1f}s a turn, "
+            f"{self.tool_calls} tool calls, {self.tokens_in:,} tokens in, {self.tokens_out:,} out); browser {tools:.0f}s ({each}); "
+            f"loop check {self.check_s:.0f}s; other {max(total - self.model_s - tools - self.check_s, 0):.0f}s"
+        )
+
+
+# The clock of the application being filled, which fill_form and the watch add to.
+CLOCK: ContextVar[_Clock | None] = ContextVar("aihawk_clock", default=None)
+
+
+class _Traced:
+    """The browser with every call timed, and with `full` written to a file: what a dry run is for, to see what the model did
+    on a site. Without it, only the lines starting with == are written: which job, how it ended and where the time went."""
+
+    def __init__(self, session: Browser, path: Path, secrets: tuple[str, ...], full: bool = True, clock: _Clock | None = None) -> None:
         self.session, self.path, self.secrets = session, path, tuple(secret for secret in secrets if secret)
+        self.full = full
+        self.clock = clock or _Clock()
         self.started = time.monotonic()
-        if isinstance(session, _Patient):
+        if full:
+            self.clock.note = self.note
+        if isinstance(session, _Patient) and full:
             session.on_wait = self.note
 
     def _hide(self, text: str) -> str:
@@ -785,14 +847,19 @@ class _Traced:
         return text
 
     def note(self, line: str) -> None:
-        with self.path.open("a", encoding="utf-8") as out:
+        if not self.full and not line.startswith("=="):
+            return
+        with suppress(OSError), self.path.open("a", encoding="utf-8") as out:
             out.write(f"[{time.monotonic() - self.started:6.0f}s] {self._hide(line)}\n")
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
         self.note(f"-> {name} {json.dumps(arguments or {}, ensure_ascii=False)[:300]}")
+        started = time.monotonic()
         result = await self.session.call_tool(name, arguments)
+        took = time.monotonic() - started
+        self.clock.tool(name, took)
         text = " ".join(tool_text(result).split())[:300]
-        self.note(f"<- {'ERROR ' if result.isError else ''}{text}")
+        self.note(f"<- {took:.1f}s {'ERROR ' if result.isError else ''}{text}")
         return result
 
 
@@ -824,14 +891,26 @@ async def run_on_page(
     )
     trial = dry_run()
     tracing = trial or bool(os.environ.get(TRACE_ENV, "").strip())
-    if tracing:
-        # A trial is for looking: every step goes to a file beside the proofs, and the password never does.
-        traced = _Traced(session, shot.parent.parent / "trace.log", _secrets_in(answers))
-        traced.note(f"== {job.company}: {job.title} at {job.apply_url}{' (dry run)' if trial else ''}")
-        session = traced
+    # A trial is for looking: every step goes to a file beside the proofs, and the password never does. Every application
+    # writes there which job it was, how it ended and where its time went.
+    clock = _Clock()
+    traced = _Traced(session, shot.parent.parent / "trace.log", _secrets_in(answers), full=tracing, clock=clock)
+    traced.note(f"== {job.company}: {job.title} at {job.apply_url}{' (dry run)' if trial else ''}")
+    session = traced
+    token = CLOCK.set(clock)
+    try:
+        return await _run_on_page(session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit)
+    finally:
+        CLOCK.reset(token)
+        traced.note(clock.summary())
+
+
+async def _run_on_page(
+    session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, shot: Path, traced: _Traced, trial: bool,
+    guidance: str, page_rules: str, pictures: bool, typed_limit: int,
+) -> Outcome:
     report = await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
-    if tracing:
-        traced.note(f"== finish_form: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
+    traced.note(f"== finish_form: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
     if report.status != "ready" or not report.submit_selector:
         reason = "other" if report.blocked_by in ("", "none") else report.blocked_by
         return Outcome("blocked", report.summary, made_account=report.made_account, reason=reason, steps=report.steps, stuck=report.stuck)
@@ -852,8 +931,7 @@ async def run_on_page(
         )
         again = await fill_form(session, tools, client, model, refusal, guidance, page_rules, pictures, typed_limit)
         report = replace(again, steps=report.steps + again.steps, made_account=report.made_account or again.made_account)
-        if tracing:
-            traced.note(f"== finish_form again: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
+        traced.note(f"== finish_form again: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
         if report.status != "ready" or not report.submit_selector:
             reason = "other" if report.blocked_by in ("", "none") else report.blocked_by
             return replace(sent, status="blocked", summary=report.summary, reason=reason, made_account=report.made_account, steps=report.steps, invalid="", stuck=report.stuck)

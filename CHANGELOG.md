@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A whole page in one reply.** The form rules tell the model to read a page once and send the calls for every field it can answer together, then check once; a turn of its own is only for a field that appears later, a dropdown to open or a call that failed. Every call still goes through the same checks (no em dashes, the typed-length limit, the visa rules). On a form of 15 fields that is about 8 to 10 model turns instead of 25 to 30.
+- **Where the time goes.** Every application writes a `== timing:` line to `data/trace.log`: model time, turns, tool calls and tokens, browser time by tool, and the loop check. With `AIHAWK_TRACE`, each turn and browser call is timed too.
 - **Scores are kept.** Each score is kept with the CV and question it came from (`fit_scores.basis`), and a job found again takes its score back with no model asked: a new search, a settings change, the same CV given again, a new version, another decision model or a store migration never scores a job again. A different CV or question asks once, with the estimated cost, before scoring jobs again; Escape keeps the scores. The id migrations now move a job's fit and tailored resumes with it, where the keywords used to be left behind.
 - **Visa and sponsorship from your own answer.** Asked once before the first batch (`needs_sponsorship`, `work_authorization`), and forms answer such questions from it alone. A question that assumes a need you do not have gets N/A, never a bare yes; the rules no longer say yes to every relocation question.
 - **No em dashes.** Every text typed into a form, and every tailored resume, has its em and en dashes replaced in code (a comma, a hyphen for ranges and list marks), whatever the model wrote.
