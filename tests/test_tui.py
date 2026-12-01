@@ -3276,3 +3276,45 @@ def test_sponsorship_left_for_later_is_not_asked_again_in_the_same_run(home: Pat
             assert "Left for later" in logged(app)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("keys", "again"), [(("enter",), False), (("escape",), False), (("down", "enter"), True)])
+def test_a_new_cv_scores_the_jobs_scored_before_again_only_with_a_yes(home: Path, resume: Path, tmp_path: Path, keys: tuple[str, ...], again: bool) -> None:
+    async def run() -> None:
+        app = scripted_app(home, resume)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await settle(pilot, app)
+            model: Any = app.session._client
+            posts = len(model.posts)
+            before = {item.job.id: item.score for item in app.session.store.all()}
+            other = tmp_path / "other.txt"
+            other.write_text(CV_TEXT + "\nAlso ten years of Go.\n", encoding="utf-8")
+            app.resume = other
+            app.start()
+            await settle(pilot, app)
+            assert isinstance(app.screen, Choice)
+            assert "Score 3 jobs again?" in app.screen.question and "costs" in app.screen.body
+            await pilot.press(*keys)
+            await settle(pilot, app)
+            assert (len(model.posts) > posts) is again
+            if not again:
+                assert {item.job.id: item.score for item in app.session.store.all()} == before
+
+    asyncio.run(run())
+
+
+def test_the_same_cv_given_again_asks_nothing_and_scores_nothing(home: Path, resume: Path) -> None:
+    async def run() -> None:
+        app = scripted_app(home, resume)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await settle(pilot, app)
+            model: Any = app.session._client
+            posts = len(model.posts)
+            app.resume = resume
+            app.start()
+            await settle(pilot, app)
+            assert not isinstance(app.screen, Choice)
+            assert len(model.posts) == posts
+            assert companies(app) == ["Bestco", "Lowly", "Noplugin"]
+
+    asyncio.run(run())

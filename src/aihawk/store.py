@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -56,6 +57,9 @@ CREATE TABLE IF NOT EXISTS accounts (
 """
 
 # The fit of each scored posting: how sure the decision model is, and the keywords behind it. One row per job, the latest.
+# basis is what the score was asked from, the CV and the question (scoring.basis): a job seen again with the same basis takes
+# its score back instead of being scored again. A row is never dropped, by a new search or by a new version of AIHawk: scoring
+# is what costs, so a score is kept as long as the store is.
 FIT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS fit_scores (
     job_id TEXT PRIMARY KEY,
@@ -64,7 +68,8 @@ CREATE TABLE IF NOT EXISTS fit_scores (
     matched TEXT NOT NULL,
     missing TEXT NOT NULL,
     blockers TEXT NOT NULL,
-    at TEXT NOT NULL
+    at TEXT NOT NULL,
+    basis TEXT
 )
 """
 
@@ -244,6 +249,10 @@ class Store:
             self._db.execute("ALTER TABLE jobs ADD COLUMN reason TEXT")
             self._db.commit()
         self._db.execute("CREATE INDEX IF NOT EXISTS jobs_key ON jobs (key)")
+        # A store from before scores were kept by their basis gets the column; its rows are stamped by stamp_scores.
+        if "basis" not in {row[1] for row in self._db.execute("PRAGMA table_info(fit_scores)")}:
+            self._db.execute("ALTER TABLE fit_scores ADD COLUMN basis TEXT")
+            self._db.commit()
         if self._db.execute("PRAGMA user_version").fetchone()[0] < KEY_VERSION:
             self._rekey()
         if self._db.execute("PRAGMA user_version").fetchone()[0] < JEV_ONLY:
@@ -272,6 +281,7 @@ class Store:
             if job_id != url:
                 self._db.execute("DELETE FROM jobs WHERE id = ?", (url,))
                 self._db.execute("UPDATE jobs SET id = ? WHERE id = ?", (url, job_id))
+                self._move_kept(job_id, url)
         self._db.execute(f"PRAGMA user_version = {URL_IDS}")
         self._db.commit()
 
@@ -291,8 +301,15 @@ class Store:
             kept, *gone = olds
             self._db.executemany("DELETE FROM jobs WHERE id = ?", [(old[0],) for old in gone])
             self._db.execute("UPDATE jobs SET id = ? WHERE id = ?", (key, kept[0]))
+            self._move_kept(kept[0], key)
         self._db.execute(f"PRAGMA user_version = {KEY_VERSION}")
         self._db.commit()
+
+    def _move_kept(self, old: str, new: str) -> None:
+        """A job's fit and tailored resumes, under the id it has now: a job that changed id keeps what was paid for."""
+        if old != new:
+            self._db.execute("UPDATE OR REPLACE fit_scores SET job_id = ? WHERE job_id = ?", (new, old))
+            self._db.execute("UPDATE resume_variants SET job_id = ? WHERE job_id = ?", (new, old))
 
     def close(self) -> None:
         self._db.close()
@@ -417,13 +434,46 @@ class Store:
         self._db.execute("UPDATE jobs SET status = 'scored', score = ?, updated = ? WHERE id = ?", (score, _now(), job_id))
         self._db.commit()
 
-    def set_fit(self, job_id: str, model: str, fit: Fit) -> None:
-        """The fit behind a job's score, replacing an earlier one."""
+    def set_fit(self, job_id: str, model: str, fit: Fit, basis: str | None = None) -> None:
+        """The fit behind a job's score, replacing an earlier one, with the basis it was asked from."""
         self._db.execute(
-            "INSERT OR REPLACE INTO fit_scores (job_id, model, certainty, matched, missing, blockers, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (job_id, model, fit.certainty, json.dumps(list(fit.matched)), json.dumps(list(fit.missing)), json.dumps(list(fit.blockers)), _now()),
+            "INSERT OR REPLACE INTO fit_scores (job_id, model, certainty, matched, missing, blockers, at, basis) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (job_id, model, fit.certainty, json.dumps(list(fit.matched)), json.dumps(list(fit.missing)), json.dumps(list(fit.blockers)), _now(), basis),
         )
         self._db.commit()
+
+    def stamp_scores(self, basis: str) -> int:
+        """The fits kept before their basis was, of jobs still scored, marked as asked from `basis`: the CV and the question
+        AIHawk starts with are the ones those scores came from. Other unstamped fits stay unstamped, and are never reused
+        without asking. How many were stamped."""
+        done = self._db.execute(
+            "UPDATE fit_scores SET basis = ? WHERE basis IS NULL AND job_id IN (SELECT id FROM jobs WHERE score IS NOT NULL)", (basis,)
+        ).rowcount
+        self._db.commit()
+        return done
+
+    def reuse_scores(self, basis: str | None, to_score: Callable[[float], float]) -> int:
+        """The new jobs that were scored before take that score back, with no model asked: those scored from `basis`, or with
+        None every one, whatever it was scored from. How many."""
+        rows = self._db.execute(
+            "SELECT jobs.id, fit_scores.certainty FROM jobs JOIN fit_scores ON fit_scores.job_id = jobs.id"
+            " WHERE jobs.status = 'new' AND (? IS NULL OR fit_scores.basis = ?)",
+            (basis, basis),
+        ).fetchall()
+        now = _now()
+        self._db.executemany("UPDATE jobs SET status = 'scored', score = ?, updated = ? WHERE id = ?", [(to_score(c), now, i) for i, c in rows])
+        self._db.commit()
+        return len(rows)
+
+    def rescored(self, basis: str) -> list[int]:
+        """The new jobs that were scored from another basis, an earlier CV or question, and would be scored again: the
+        length of each one's description as stored, 0 when it is not yet."""
+        rows = self._db.execute(
+            "SELECT LENGTH(COALESCE(jobs.description, '')) FROM jobs JOIN fit_scores ON fit_scores.job_id = jobs.id"
+            " WHERE jobs.status = 'new' AND (fit_scores.basis IS NULL OR fit_scores.basis != ?)",
+            (basis,),
+        ).fetchall()
+        return [row[0] for row in rows]
 
     def fit(self, job_id: str) -> Fit | None:
         """The fit kept for a job; None for one scored before fits were kept, or not scored."""

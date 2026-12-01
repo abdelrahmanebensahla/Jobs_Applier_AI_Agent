@@ -41,6 +41,12 @@ The template is a plain one-column page. To use your own, put a `resume.tex` bes
 
 Before your first applications AIHawk asks once whether you need visa sponsorship, and where you can work without it, and keeps the answers as `needs_sponsorship` and `work_authorization` in Your answers (Settings, `e`), where you can change them. Forms answer every sponsorship or work authorization question from those two answers alone, never from a guess. A question that assumes something untrue of you, such as "given that we sponsor your visa, could you relocate?" when you need no sponsorship, gets the form's N/A option or "N/A, I do not need visa sponsorship", never a bare yes. Left unanswered, a form that asks stops as missing information.
 
+## When a job is scored again
+
+Scoring is most of what a search costs, so a score is kept for as long as `data/jobs.db` is. Each score is kept with what it was asked from: your CV and the question (your goals and places). A job found again with the same CV and question takes its score back with no model asked. That covers a new search, a change of `exclude` or `max_age_days`, the same CV given again, a new version of AIHawk, a different `decision_model` and every migration of the store: none of them scores a job again.
+
+A different CV, or places that change the question, can make earlier scores wrong. Then AIHawk asks once: "Score N jobs again?", with what it costs with your decision model (from LiteLLM's prices, an upper bound). Keep their scores costs nothing, and Escape keeps them too. Jobs never scored are scored either way. Your data lives in `~/.aihawk`, outside the code, so pulling a new version of AIHawk never touches it.
+
 ## What it costs
 
 AIHawk counts the tokens of every model call and prices them with LiteLLM's price list. The details of each application, on `s`, say what it cost. A model LiteLLM does not price, such as a local one, is counted as a call of unknown cost.

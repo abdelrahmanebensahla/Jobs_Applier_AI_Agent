@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Scores are kept.** Each score is kept with the CV and question it came from (`fit_scores.basis`), and a job found again takes its score back with no model asked: a new search, a settings change, the same CV given again, a new version, another decision model or a store migration never scores a job again. A different CV or question asks once, with the estimated cost, before scoring jobs again; Escape keeps the scores. The id migrations now move a job's fit and tailored resumes with it, where the keywords used to be left behind.
 - **Visa and sponsorship from your own answer.** Asked once before the first batch (`needs_sponsorship`, `work_authorization`), and forms answer such questions from it alone. A question that assumes a need you do not have gets N/A, never a bare yes; the rules no longer say yes to every relocation question.
 - **No em dashes.** Every text typed into a form, and every tailored resume, has its em and en dashes replaced in code (a comma, a hyphen for ranges and list marks), whatever the model wrote.
 - **Faster typing.** New `typing_wpm`, 80 words a minute by default, about twice the browser's own pace of some 35. The browser server is started with its typing hand scaled to that pace (`aihawk.browser_server`): the rhythm stays a person's, with uneven gaps, faster alternating hands and pauses to think, never one fixed gap per key. `0` keeps the browser's pace.

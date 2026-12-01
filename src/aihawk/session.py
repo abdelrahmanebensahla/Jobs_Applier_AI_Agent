@@ -23,7 +23,7 @@ from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
 from aihawk.render import render_pdf, template_text
-from aihawk.scoring import NOT_JUDGED, NotAnswering, fits, question, score
+from aihawk.scoring import NOT_JUDGED, NotAnswering, basis, estimated_cost, fits, question, score
 from aihawk.store import SUBMITTED, Fit, Store, Stored, Variant, safe_name, write_applied
 from aihawk.tailor import base_resume, tailor
 from aihawk.telemetry import Telemetry, vendor_of
@@ -62,6 +62,23 @@ class Session:
         # How many browsers of this session are open or being opened (applications, a mailbox sign-in): while there is one, the
         # engine is not brought in the background. See bring_engine.
         self.browsers = 0
+        # Whether jobs scored from an earlier CV or question keep that score rather than being scored again: the person's
+        # choice, asked once (see AIHawk.settle_rescoring), never a new version's.
+        self.keep_old_scores = False
+        # Scores kept from before their basis was: they came from the CV and the question AIHawk starts with.
+        if self.config.cv.is_file():
+            self.store.stamp_scores(self.score_basis())
+
+    def score_basis(self) -> str:
+        """What the scores are asked from now: the CV and the question (scoring.basis)."""
+        return basis(self.config.cv.read_text(encoding="utf-8-sig"), question(self.config.goals, _places(self.config)))
+
+    def rescoring(self) -> tuple[int, float | None]:
+        """How many jobs waiting to be read were scored from an earlier CV or question, and about what scoring them again
+        costs, in dollars (None when the model has no known price)."""
+        lengths = self.store.rescored(self.score_basis())
+        cv = self.config.cv.read_text(encoding="utf-8-sig")
+        return len(lengths), estimated_cost(self.config.decision_model, cv, question(self.config.goals, _places(self.config)), lengths)
 
     def close(self) -> None:
         # The downloads are AIHawk's: they do not go on when AIHawk is closed.
@@ -212,6 +229,12 @@ class Session:
         job is in line with the candidate. A posting it gave no answer for is set aside, not asked again and again. A request that got
         no answer at all leaves its postings as they were and raises NotAnswering once the others are kept. Returns how many
         were scored."""
+        # A job scored before from the same CV and question takes its score back, with no model asked; with the person's
+        # leave, so does one scored from an earlier CV or question.
+        now = self.score_basis()
+        self.store.reuse_scores(now, score)
+        if self.keep_old_scores:
+            self.store.reuse_scores(None, score)
         batch = self.store.with_status("new")[:WIDE]
         if not batch:
             return 0
@@ -241,7 +264,7 @@ class Session:
         for job, value in zip(jobs, values, strict=True):
             if isinstance(value, Fit):
                 self.store.set_score(job.id, score(value.certainty))
-                self.store.set_fit(job.id, self.config.decision_model, value)
+                self.store.set_fit(job.id, self.config.decision_model, value, now)
         answered = len(jobs) - len(failed) - sum(unjudged)
         self.telemetry.scored(postings=len(jobs), answered=answered, seconds=round(time.monotonic() - started, 1), scoring_model=self.config.decision_model)
         if any(unjudged):

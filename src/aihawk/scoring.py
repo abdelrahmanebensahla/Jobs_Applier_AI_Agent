@@ -4,6 +4,7 @@ with how sure it is of the yes. That certainty is the posting's score, from 1 to
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from collections.abc import Callable
 from typing import Any
@@ -177,3 +178,34 @@ def _verdict(answers: dict[str, Any], index: int) -> Fit | None:
     if not 0.0 <= value <= 1.0:
         return None
     return Fit(value, _keywords(answer.get("matched")), _keywords(answer.get("missing")), _keywords(answer.get("blockers")))
+
+
+def basis(cv: str, asked: str) -> str:
+    """What a score is asked from: the CV and the question. A job with a score from the same basis keeps it; the model, the
+    prompt and AIHawk's version are not part of it, so a new version or another model never scores a job again by itself."""
+    return hashlib.sha256(f"{cv.strip()}\n\x00\n{asked.strip()}".encode()).hexdigest()
+
+
+# About four characters a token, and what one verdict takes to write.
+CHARS_PER_TOKEN = 4
+VERDICT_TOKENS = 120
+
+
+def estimated_cost(model: str, cv: str, asked: str, lengths: list[int]) -> float | None:
+    """What scoring postings of these description lengths costs at most, in dollars: each round of BATCH sends the CV and the
+    question with them, and a description is cut at DESCRIPTION_CHARS (one not yet stored counts as that). None when LiteLLM
+    has no price for the model."""
+    if not lengths:
+        return 0.0
+    rounds = -(-len(lengths) // BATCH)
+    sent = rounds * (len(SYSTEM) + len(cv) + len(asked)) + sum(min(length or DESCRIPTION_CHARS, DESCRIPTION_CHARS) for length in lengths)
+    try:
+        import litellm
+
+        litellm.suppress_debug_info = True
+        prompt_cost, answer_cost = litellm.cost_per_token(
+            model=model, prompt_tokens=sent // CHARS_PER_TOKEN, completion_tokens=len(lengths) * VERDICT_TOKENS
+        )
+    except Exception:  # noqa: BLE001 - a model LiteLLM has no price for
+        return None
+    return float(prompt_cost + answer_cost)
