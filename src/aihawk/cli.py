@@ -16,9 +16,21 @@ from aihawk.plugins import PluginError
 
 @click.command()
 @click.version_option(__version__)
+@click.option("--usage", is_flag=True, help="Print the tokens and the cost of the model calls so far, and exit.")
 @click.argument("resume", required=False, type=click.Path(exists=True, dir_okay=False, path_type=Path))
-def main(resume: Path | None) -> None:
+def main(resume: Path | None, usage: bool) -> None:
     """Give it your resume, get the jobs that fit, select them and apply."""
+    if usage:
+        from aihawk.config import load_config
+        from aihawk.store import Store
+        from aihawk.usage import report
+
+        store = Store(load_config(default_home().resolve()).store_file)
+        try:
+            click.echo(report(store))
+        finally:
+            store.close()
+        return
     # Imported here: the interface takes a moment to load, and --help should not wait for it.
     from aihawk.tui import AIHawk
 

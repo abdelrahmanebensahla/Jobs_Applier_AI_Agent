@@ -18,7 +18,7 @@ from aihawk.config import Config, ConfigError, key_variable, load_config, provid
 from aihawk.database import load_manifest, search
 from aihawk.library import Library
 from aihawk.liveness import posting_is_closed
-from aihawk.llm import ACCOUNT_CAUSES, SPEND, Gateway, Mark, cause, make_client, no_credit, not_answering, refused, sees_pictures
+from aihawk.llm import ACCOUNT_CAUSES, SPEND, Gateway, Mark, cause, make_client, no_credit, not_answering, refused, sees_pictures, staged
 from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
@@ -47,6 +47,8 @@ class Session:
         self.config = load_config(workspace)
         self.plugins: tuple[Plugin, ...] = load_plugins(workspace)
         self.store = Store(self.config.store_file)
+        # Every model call of this session goes to the store's ledger: `u` and `aihawk --usage` show it.
+        SPEND.sink = self.store.add_usage
         self.telemetry = Telemetry(self.config.data_dir)
         import_answers_file(self.config, self.store)
         ensure_account_password(self.store)
@@ -81,6 +83,8 @@ class Session:
         return len(lengths), estimated_cost(self.config.decision_model, cv, question(self.config.goals, _places(self.config)), lengths)
 
     def close(self) -> None:
+        if SPEND.sink == self.store.add_usage:
+            SPEND.sink = None
         # The downloads are AIHawk's: they do not go on when AIHawk is closed.
         self.library.stopping.set()
         if self.engine is not None and self.engine.poll() is None:
@@ -172,7 +176,8 @@ class Session:
         return not self.config.cv.is_file() or not self.config.filters.include
 
     async def load_resume(self, path: Path) -> None:
-        await install_resume(self.client, self.config, path, self.store)
+        with staged("resume"):
+            await install_resume(self.client, self.config, path, self.store)
         self.config = load_config(self.workspace)
 
     def change_setting(self, name: str, value: str) -> None:
@@ -248,7 +253,8 @@ class Session:
         asked = question(self.config.goals, _places(self.config))
         reasons: list[str] = []
         try:
-            values = await fits(self.client, self.config.decision_model, cv, jobs, asked, reasons.append)
+            with staged("scoring"):
+                values = await fits(self.client, self.config.decision_model, cv, jobs, asked, reasons.append)
         except Exception as error:
             # Only the client can fail here; a batch that fails is a failed verdict inside fits. A key it refuses is for the
             # screen; one it cannot reach is asked about again, not set aside.
@@ -292,6 +298,11 @@ class Session:
         return kept[0]
 
     async def tailor(self, item: Stored, log: Log) -> Variant:
+        """A resume tailored for the job (see _tailor), its model calls counted under tailoring and the job."""
+        with staged("tailoring", item.job.id):
+            return await self._tailor(item, log)
+
+    async def _tailor(self, item: Stored, log: Log) -> Variant:
         """A resume tailored for this job from the person's CV, typeset to PDF and kept with the job. The forms model writes it,
         the decision model scores it; a draft that states anything the CV does not is refused (tailor.py)."""
         description = item.job.description
@@ -334,6 +345,11 @@ class Session:
         return results
 
     async def apply(self, item: Stored, log: Log, note: Callable[[str], None] | None = None) -> Outcome:
+        """One application (see _apply), its model calls counted under application and the job."""
+        with staged("application", item.job.id):
+            return await self._apply(item, log, note)
+
+    async def _apply(self, item: Stored, log: Log, note: Callable[[str], None] | None = None) -> Outcome:
         """Fill and send one application, once. What the page said is kept with it, and applied.csv is written."""
         if item.status in SUBMITTED:
             raise ConfigError(f"{item.job.company}: already sent, and not sent twice")

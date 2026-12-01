@@ -73,6 +73,22 @@ CREATE TABLE IF NOT EXISTS fit_scores (
 )
 """
 
+# Every model call AIHawk made, for good: what it was for (a stage, and the job when it was for one), the model, the tokens in
+# (of them, read from the provider's cache), the tokens out, and the cost in dollars at LiteLLM's price (null when unpriced).
+USAGE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    tokens_in INTEGER NOT NULL,
+    cached INTEGER NOT NULL,
+    tokens_out INTEGER NOT NULL,
+    cost REAL
+)
+"""
+
 # Each resume tailored for a job, newest last: the resume's parts, the fit it scored (null when its score got no answer), how many
 # drafts it took, what the check refused, whether the base stood, and its PDF.
 VARIANTS_SCHEMA = """
@@ -225,6 +241,20 @@ def write_applied(path: Path, sent: list[Sent]) -> None:
     os.replace(temp, path)
 
 
+@dataclass(frozen=True)
+class Usage:
+    """Model calls added up: how many, the tokens in (of them cached), the tokens out, the cost of the priced ones in dollars,
+    and how many had no price."""
+
+    stage: str
+    calls: int
+    tokens_in: int
+    cached: int
+    tokens_out: int
+    cost: float
+    unpriced: int
+
+
 class Store:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -236,6 +266,7 @@ class Store:
         self._db.execute(ACCOUNTS_SCHEMA)
         self._db.execute(FIT_SCHEMA)
         self._db.execute(VARIANTS_SCHEMA)
+        self._db.execute(USAGE_SCHEMA)
         self._db.execute("CREATE INDEX IF NOT EXISTS resume_variants_job ON resume_variants (job_id)")
         # A store from before the cost was kept gets the column; the rows keep their nulls.
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
@@ -305,11 +336,39 @@ class Store:
         self._db.execute(f"PRAGMA user_version = {KEY_VERSION}")
         self._db.commit()
 
+    def add_usage(self, used: tuple[str, str, str, int, int, int, float | None]) -> None:
+        """One model call's use, in the ledger."""
+        self._db.execute(
+            "INSERT INTO usage (at, stage, job_id, model, tokens_in, cached, tokens_out, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (_now(), *used)
+        )
+        self._db.commit()
+
+    def usage(self, since: str = "") -> list[Usage]:
+        """The ledger added up by stage, the calls at or after `since` (an ISO time; "" for all of them)."""
+        rows = self._db.execute(
+            "SELECT stage, COUNT(*), SUM(tokens_in), SUM(cached), SUM(tokens_out), SUM(cost), SUM(cost IS NULL) FROM usage WHERE at >= ?"
+            " GROUP BY stage ORDER BY SUM(tokens_in) DESC",
+            (since,),
+        ).fetchall()
+        return [Usage(row[0], row[1], row[2], row[3], row[4], row[5] or 0.0, row[6]) for row in rows]
+
+    def usage_by_job(self, stage: str, limit: int = 20) -> list[tuple[str, Usage]]:
+        """The ledger of one stage added up by job, the latest first: each job's company and title, and its use."""
+        rows = self._db.execute(
+            "SELECT usage.job_id, COALESCE(jobs.company || ': ' || jobs.title, usage.job_id), COUNT(*), SUM(usage.tokens_in),"
+            " SUM(usage.cached), SUM(usage.tokens_out), SUM(usage.cost), SUM(usage.cost IS NULL) FROM usage"
+            " LEFT JOIN jobs ON jobs.id = usage.job_id WHERE usage.stage = ? AND usage.job_id != '' GROUP BY usage.job_id"
+            " ORDER BY MAX(usage.id) DESC LIMIT ?",
+            (stage, limit),
+        ).fetchall()
+        return [(row[1], Usage(stage, row[2], row[3], row[4], row[5], row[6] or 0.0, row[7])) for row in rows]
+
     def _move_kept(self, old: str, new: str) -> None:
         """A job's fit and tailored resumes, under the id it has now: a job that changed id keeps what was paid for."""
         if old != new:
             self._db.execute("UPDATE OR REPLACE fit_scores SET job_id = ? WHERE job_id = ?", (new, old))
             self._db.execute("UPDATE resume_variants SET job_id = ? WHERE job_id = ?", (new, old))
+            self._db.execute("UPDATE usage SET job_id = ? WHERE job_id = ?", (new, old))
 
     def close(self) -> None:
         self._db.close()
