@@ -53,6 +53,8 @@ A different CV, or places that change the question, can make earlier scores wron
 
 AIHawk counts the tokens of every model call and prices them with LiteLLM's price list. The details of each application, on `s`, say what it cost. A model LiteLLM does not price, such as a local one, is counted as a call of unknown cost.
 
+Every call is also kept in the `usage` table of `data/jobs.db`: what it was for (reading your CV and planning the search, scoring, tailoring, filling a form), the job, the model, the tokens in and how many of them the provider read from its cache, the tokens out and the cost. `u` shows it, today and in all, by stage and for the latest applications and tailored resumes; `aihawk --usage` prints the same and exits. The count starts with this version: calls made before it are not in the table.
+
 ## The accounts it made
 
 A site that needs a candidate account, such as Workday, gets one made with your email and the `account_password` from your answers. Which sites have one is kept in the `accounts` table of `data/jobs.db`, by host, so the next form on that site signs in instead of registering again. Nothing asks you to sign in by hand.

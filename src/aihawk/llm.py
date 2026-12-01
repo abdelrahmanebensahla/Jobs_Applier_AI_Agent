@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from typing import Any
 
 from openai import (
@@ -78,6 +80,27 @@ class Gateway:
 Mark = tuple[float, dict[str, tuple[int, int]]]
 
 
+# What the model calls being made are for, and the job they are for: a stage of STAGES and a job's id, or "".
+STAGE: ContextVar[tuple[str, str]] = ContextVar("aihawk_stage", default=("other", ""))
+STAGES = {"resume": "Reading your CV and planning the search", "scoring": "Scoring jobs", "tailoring": "Tailoring resumes",
+          "application": "Filling forms", "other": "Other"}
+
+
+@contextmanager
+def staged(stage: str, job_id: str = "") -> Iterator[None]:
+    """The model calls made inside are counted under `stage`, and `job_id` when they are for one job."""
+    token = STAGE.set((stage, job_id))
+    try:
+        yield
+    finally:
+        STAGE.reset(token)
+
+
+# One call's use, as the ledger keeps it: stage, job id, model, tokens in, of them read from the provider's cache, tokens out,
+# and cost in dollars (None when LiteLLM has no price for the model).
+Used = tuple[str, str, str, int, int, int, float | None]
+
+
 class Spend:
     """What the model calls cost, in dollars: each call's tokens at LiteLLM's price for its model, added up. The tokens each
     model took in and gave out are counted too, every call, priced or not. A model LiteLLM does not price, such as one on this
@@ -88,6 +111,8 @@ class Spend:
         self.unpriced = 0
         # The tokens each model took in and gave out.
         self.tokens: dict[str, tuple[int, int]] = {}
+        # Where each call's use is kept for good, the store's usage table, once a session gives one.
+        self.sink: Callable[[Used], None] | None = None
 
     @staticmethod
     def price(model: str, prompt: int, completion: int, cached: int = 0) -> float | None:
@@ -115,6 +140,10 @@ class Spend:
         details = getattr(usage, "prompt_tokens_details", None)
         cached = int(getattr(details, "cached_tokens", 0) or 0)
         cost = self.price(model, prompt, completion, cached)
+        if self.sink is not None:
+            stage, job_id = STAGE.get()
+            with suppress(Exception):  # A ledger that cannot be written never stops the work it counts.
+                self.sink((stage, job_id, model, prompt, cached, completion, cost))
         if cost is None:
             self.unpriced += 1
             return 0.0

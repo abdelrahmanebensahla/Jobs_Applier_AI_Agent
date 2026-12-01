@@ -39,11 +39,13 @@ from aihawk.screens import (
     SignIn,
     StopSending,
     TextPrompt,
+    UsageView,
     clipped,
     tailored_line,
 )
 from aihawk.session import Session
 from aihawk.store import OWN_ANSWERS, SENT_MARKS, SENT_WORDS, SUBMITTED, Stored
+from aihawk.usage import report as usage_report
 
 SEARCH_SETTINGS = {"places", "exclude", "max_age_days"}
 
@@ -169,6 +171,7 @@ class AIHawk(App[None]):
         Binding("s", "sent", "Sent"),
         Binding("o", "open_link", show=False),
         Binding("e", "settings", "Settings"),
+        Binding("u", "usage", "Usage"),
         # k is in the footer only while the key is left for later: it brings the choice back.
         Binding("k", "add_key", "Key"),
         # r is in the footer only while there is no resume: it is the next step then, and a key that always shows is noise.
@@ -901,6 +904,9 @@ class AIHawk(App[None]):
             self.push_screen(SentList(sent))
         else:
             self.say("No applications yet. Select jobs with space, then press a.")
+
+    def action_usage(self) -> None:
+        self.push_screen(UsageView(usage_report(self.session.store)))
 
     def setting_rows(self) -> list[tuple[str, str, str]]:
         # What to look for is not here: the titles and their graph come from the resume. A new resume changes them.

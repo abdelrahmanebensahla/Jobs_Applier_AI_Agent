@@ -42,7 +42,7 @@ from aihawk.database import Job
 from aihawk.library import Library
 from aihawk.llm import cause, error_name, explain, refused
 from aihawk.profile import import_answers_file, install_resume, read_resume
-from aihawk.screens import Choice, Confirm, JobDetails, Said, SendBatch, SentDetails, SentList, Settings, SignIn, StopSending, TextPrompt
+from aihawk.screens import Choice, Confirm, JobDetails, Said, SendBatch, SentDetails, SentList, Settings, SignIn, StopSending, TextPrompt, UsageView
 from aihawk.session import Session
 from aihawk.store import Proof, Store, Stored
 from aihawk.tui import AIHawk
@@ -3316,5 +3316,22 @@ def test_the_same_cv_given_again_asks_nothing_and_scores_nothing(home: Path, res
             assert not isinstance(app.screen, Choice)
             assert len(model.posts) == posts
             assert companies(app) == ["Bestco", "Lowly", "Noplugin"]
+
+    asyncio.run(run())
+
+
+def test_u_shows_the_tokens_and_the_cost(home: Path, resume: Path) -> None:
+    async def run() -> None:
+        app = scripted_app(home, resume)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await settle(pilot, app)
+            app.session.store.add_usage(("scoring", "", "deepseek/deepseek-chat", 12_000, 4_000, 900, 0.003))
+            await pilot.press("u")
+            await pilot.pause()
+            assert isinstance(app.screen, UsageView)
+            assert "Scoring jobs:" in app.screen.text and "4,000 cached" in app.screen.text
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, UsageView)
 
     asyncio.run(run())

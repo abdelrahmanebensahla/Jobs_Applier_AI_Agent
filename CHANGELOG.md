@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Tokens and cost, kept and shown.** Every model call goes to a new `usage` table with its stage (CV and search plan, scoring, tailoring, forms), its job, model, tokens in and cached, tokens out and cost. `u` shows today and all time by stage, and the latest applications and tailored resumes; `aihawk --usage` prints it.
 - **Shorter answers, quicker short fields.** `max_typed_chars` is 300 by default, and the model is told to answer a yes or no question in a few words and a "why us" in one or two sentences. New `short_typing_wpm`, 200 by default: a text of 60 characters or fewer (a name, an email, a phone number, a link) is typed that fast, with the same rhythm. The typing wait polls every second instead of every three. The timing line in `trace.log` now says how many characters were typed, and how fast.
 - **A whole page in one reply.** The form rules tell the model to read a page once and send the calls for every field it can answer together, then check once; a turn of its own is only for a field that appears later, a dropdown to open or a call that failed. Every call still goes through the same checks (no em dashes, the typed-length limit, the visa rules). On a form of 15 fields that is about 8 to 10 model turns instead of 25 to 30.
 - **Where the time goes.** Every application writes a `== timing:` line to `data/trace.log`: model time, turns, tool calls and tokens, browser time by tool, and the loop check. With `AIHAWK_TRACE`, each turn and browser call is timed too.

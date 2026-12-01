@@ -263,6 +263,26 @@ class SentList(ModalScreen[None]):
         self.dismiss(None)
 
 
+class UsageView(ModalScreen[None]):
+    """The tokens and the cost of the model calls, from the ledger (aihawk.usage)."""
+
+    BINDINGS: ClassVar = [Binding("escape,enter,q,u", "close", "Back")]
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.text = text
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static(Text("Tokens and cost"), id="question")
+            with VerticalScroll(id="summary"):
+                yield Static(Text(self.text))
+            yield Footer()
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+
 class SentDetails(ModalScreen[None]):
     BINDINGS: ClassVar = [Binding("escape,enter,q", "close", "Back")]
 
