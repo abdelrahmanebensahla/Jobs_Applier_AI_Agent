@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from aihawk.database import load_manifest, search
 from aihawk.library import Library
 from aihawk.liveness import posting_is_closed
 from aihawk.llm import ACCOUNT_CAUSES, SPEND, Gateway, Mark, cause, make_client, no_credit, not_answering, refused, sees_pictures, staged
+from aihawk.outreach import draft as draft_outreach
 from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
@@ -402,7 +404,29 @@ class Session:
     ) -> Outcome:
         """One application (see _apply), its model calls counted under application and the job."""
         with staged("application", item.job.id):
-            return await self._apply(item, log, note, review, window)
+            outcome = await self._apply(item, log, note, review, window)
+        if outcome.status in SUBMITTED:
+            await self.outreach(item)
+        return outcome
+
+    async def outreach(self, item: Stored) -> None:
+        """A short note to the job's recruiter, drafted by the quick model and kept with the job, for the person to send: AIHawk
+        never sends it. Its model calls are counted under outreach. A note that could not be drafted leaves none: the
+        application's details say so, and the application stands as it went. Nothing is said in the log, whose last line is
+        the batch's, changed in place."""
+        with staged("outreach", item.job.id):
+            try:
+                cv = self.config.cv.read_text(encoding="utf-8-sig")
+                job = item.job
+                if not job.description.strip() and (kept := self.store.get(job.id)):
+                    job = kept.job
+                contact, text = await draft_outreach(self.client, self.config.quick_model, cv, job)
+            except Exception:  # noqa: BLE001  The application was sent: a note is a convenience on top of it, and never undoes it.
+                return
+        self.store.set_outreach(item.job.id, contact, text, self.config.quick_model)
+        # A file another program holds open was already said when the application ended; the note is in the details either way.
+        with suppress(OSError):
+            write_applied(self.config.workspace / "applied.csv", self.store.sent())
 
     async def _apply(
         self, item: Stored, log: Log, note: Callable[[str], None] | None = None, review: Reviewer | None = None, window: int = 0,

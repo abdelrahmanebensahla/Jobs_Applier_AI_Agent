@@ -97,7 +97,7 @@ MARKS: ContextVar[tuple[Mark, ...]] = ContextVar("aihawk_marks", default=())
 # What the model calls being made are for, and the job they are for: a stage of STAGES and a job's id, or "".
 STAGE: ContextVar[tuple[str, str]] = ContextVar("aihawk_stage", default=("other", ""))
 STAGES = {"resume": "Reading your CV and planning the search", "scoring": "Scoring jobs", "tailoring": "Tailoring resumes",
-          "application": "Filling forms", "other": "Other"}
+          "application": "Filling forms", "outreach": "Drafting recruiter notes", "other": "Other"}
 
 
 @contextmanager

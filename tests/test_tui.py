@@ -151,6 +151,8 @@ class ScriptedModelForApp:
             content = json.dumps(PROFILE)
         elif name == "fit_verdicts":
             content = await self.post(request)
+        elif name == "outreach_note":
+            content = json.dumps({"contact": "", "body": "I applied for the role. Python fits. Could we talk?"})
         else:
             content = "# Ada Rossi"
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content, tool_calls=None))])
