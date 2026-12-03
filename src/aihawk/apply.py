@@ -501,7 +501,7 @@ EARLIER_READING = "\n[An earlier reading, cut to its start to keep this conversa
 
 def _trim_readings(messages: list[Any]) -> None:
     """The older large page readings cut to their start, once enough of them are whole; the latest ones and every small answer stay."""
-    if not TRIM_READINGS:
+    if not (TRIM_READINGS or (limits := LIMITS.get()) and limits.trim):
         return
     whole = [message for message in messages if message.get("role") == "tool" and len(message.get("content") or "") > LARGE_READING]
     if len(whole) <= READINGS_WHOLE + READINGS_BATCH:
@@ -630,6 +630,20 @@ class Limits:
 
     turns: int = 60
     tokens: int = 1_500_000
+    # Older large page readings cut to their start (_trim_readings), whatever AIHAWK_TRIM_READINGS says.
+    trim: bool = False
+
+
+# Workday's pages are one large app, read again and again over five or six steps: a real dry run went past a million tokens.
+# Until its steps are filled by code, a Workday form gets this much at most, with its older readings cut.
+WORKDAY_LIMITS = Limits(turns=30, tokens=150_000, trim=True)
+
+
+def limits_for(vendor: str, turns: int, tokens: int) -> Limits:
+    """The limits of a form on `vendor`'s site: the settings, and for Workday the lower of them and WORKDAY_LIMITS."""
+    if vendor == "workday":
+        return Limits(min(turns, WORKDAY_LIMITS.turns), min(tokens, WORKDAY_LIMITS.tokens), trim=True)
+    return Limits(turns, tokens)
 
 
 LIMITS: ContextVar[Limits | None] = ContextVar("aihawk_form_limits", default=None)

@@ -1350,3 +1350,18 @@ def test_a_form_that_runs_past_its_turns_or_tokens_is_ended_unsent(tmp_path: Pat
     assert (by_turns.status, by_turns.reason, by_turns.steps) == ("blocked", TOO_LONG_A_FORM, 6)
     assert (by_tokens.reason, by_tokens.steps) == (TOO_LONG_A_FORM, 3)
     assert "left for you" in by_turns.summary
+
+
+def test_a_workday_form_gets_lower_limits_and_its_older_readings_cut() -> None:
+    from aihawk.apply import LIMITS, Limits, limits_for
+
+    assert limits_for("workday", 60, 1_500_000) == Limits(30, 150_000, trim=True)
+    # A lower setting of the person's stands; other sites keep the settings and the whole history.
+    assert limits_for("workday", 20, 100_000) == Limits(20, 100_000, trim=True)
+    assert limits_for("greenhouse", 60, 1_500_000) == Limits(60, 1_500_000)
+    token = LIMITS.set(limits_for("workday", 60, 1_500_000))
+    try:
+        model = fill_with_readings([read_page()] * 6)
+    finally:
+        LIMITS.reset(token)
+    assert sum(apply_module.EARLIER_READING in answer for answer in tool_answers(model.seen[-1])) >= 3
