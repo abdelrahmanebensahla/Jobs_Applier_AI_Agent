@@ -194,3 +194,50 @@ def test_greenhouse_confirms_by_its_address() -> None:
     greenhouse = DRIVERS["greenhouse"]
     assert greenhouse.confirmed("https://job-boards.greenhouse.io/acme/jobs/1/confirmation", "", form_shown=True)
     assert not greenhouse.confirmed("https://job-boards.greenhouse.io/acme/jobs/1", "Thank you for applying", form_shown=True)
+
+
+LEVER = {"years of support": "3-5", "language skill": "English (ENG)"}
+
+
+@pytest.fixture
+def lever_replies() -> Any:
+    REPLIES.update(LEVER)
+    yield
+    for word in LEVER:
+        del REPLIES[word]
+
+
+def test_lever_custom_questions_read_with_their_titles() -> None:
+    async def work(browser: Chromium, page: Any) -> Any:
+        return await read_fields(browser, DRIVERS["lever"].extra)
+
+    fields = asyncio.run(on_form("lever_live", work))
+    labels = {item["label"]: item for item in fields}
+    # Read without the driver, these were "cards[1c71][field0]" and the like: no rule matched them and the model saw no question.
+    assert not any(label.startswith("cards[") for label in labels)
+    assert labels["Will you now or in the future require sponsorship for employment visa status?"]["kind"] == "radio"
+    assert labels["How many years of support experience do you have?"]["required"]
+    assert labels["Language Skill(s) (Check all that apply)"]["kind"] == "checkboxes"
+
+
+def test_a_lever_form_is_filled_sent_and_confirmed_with_no_agent(cv_file: Path, tmp_path: Path, lever_replies: Any) -> None:
+    model = Model()
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        job = Job("l", "Acme", "Support Engineer", "NYC", "https://jobs.lever.co/acme/1", "https://jobs.lever.co/acme/1/apply", "")
+        outcome = await run_on_page(browser, [], model, "m", job, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+        state = await page.evaluate(
+            "({sent: document.body.dataset.sent || '', missing: document.body.dataset.missing || '', answers: document.body.dataset.answers || '{}'})"
+        )
+        return outcome, state
+
+    outcome, state = asyncio.run(on_form("lever_live", work))
+    assert state["sent"] == "1" and state["missing"] == ""
+    # Work authorization and sponsorship from the stored answers, by rule; the model is asked only the other two.
+    assert json.loads(state["answers"]) == {"authorized": "Yes", "sponsorship": "No", "years": "3-5", "languages": ["English (ENG)"]}
+    asked = form_calls(model)
+    assert len(asked) == 1
+    labels = {json.loads(line)["label"] for line in asked[0]["messages"][1]["content"].split("one a line:\n", 1)[1].splitlines()}
+    assert labels == {"How many years of support experience do you have?", "Language Skill(s) (Check all that apply)"}
+    assert outcome.status == "submitted" and "read by code" in outcome.summary
+    assert model.agent_turns() == 0 and verify_calls(model) == []

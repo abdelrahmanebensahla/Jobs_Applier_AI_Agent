@@ -152,7 +152,45 @@ GREENHOUSE_FIELDS = (
 })()"""
 )
 
+# Lever's own markup, read from a live form (jobs.lever.co) on 2026-12-03. A custom question's title is a div of its own,
+# not a label, and its radio buttons and boxes sit in no fieldset: they read as "cards[<uuid>][field0]". Each control under an
+# application-question takes the title, and the red star after it marks it required.
+LEVER_FIELDS = (
+    "(() => {"
+    + CSS_PATH
+    + r"""
+  const clean = t => String(t || '').replace(/[\u2731*]/g, '').replace(/\s+/g, ' ').trim();
+  const fields = [];
+  const done = new Set();
+  for (const question of document.querySelectorAll('.application-question')) {
+    const title = question.querySelector('.application-label .text') || question.querySelector('.application-label');
+    if (!title || !clean(title.innerText)) continue;
+    const label = clean(title.innerText).slice(0, 200);
+    const required = !!question.querySelector('.application-label .required') || /[*\u2731]\s*$/.test(title.innerText.trim());
+    for (const el of question.querySelectorAll('input, select, textarea')) {
+      const type = (el.type || '').toLowerCase();
+      if (['hidden', 'submit', 'button', 'file'].includes(type)) continue;
+      if (type === 'radio' || type === 'checkbox') {
+        if (done.has(el.name)) continue;
+        done.add(el.name);
+        fields.push({ patch: true, option: cssPath(el), selector: type === "checkbox" ? cssPath(el) : "", label, required });
+        continue;
+      }
+      fields.push({ patch: true, selector: cssPath(el), label, required });
+    }
+  }
+  return fields;
+})()"""
+)
+
 DRIVERS: dict[str, Driver] = {
+    "lever": Driver(
+        "lever",
+        extra=LEVER_FIELDS,
+        sure=True,
+        done_urls=(r"/thanks$",),
+        done_texts=(r"application submitted",),
+    ),
     "greenhouse": Driver(
         "greenhouse",
         extra=GREENHOUSE_FIELDS,
