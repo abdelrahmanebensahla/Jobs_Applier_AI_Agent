@@ -39,7 +39,7 @@ from aihawk.form_tools import form_tools
 from aihawk.form_tools import page_rules as form_page_rules
 from aihawk.known import MEMORY, Known, answers_from
 from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
-from aihawk.quickfill import QUICK_VENDORS, SURE_VENDORS, quick_fill, submit_control
+from aihawk.quickfill import QUICK_VENDORS, SURE_VENDORS, Filled, quick_fill, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
 from aihawk.signin import Account, SignIn, is_workday, workday
@@ -1160,37 +1160,67 @@ async def _first_fill(
     cv_file, vendor, known = quick
     driver = driver_for(vendor)
     clock = CLOCK.get() or _Clock()
-    try:
-        filled = await quick_fill(session, client, model, brief, cv_file, typed_limit, known, driver.extra if driver else "")
-    except Exception as error:  # noqa: BLE001  The pass is a shortcut: when it fails, the agent fills the form as before.
-        traced.note(f"== quick fill failed, the agent fills the form: {type(error).__name__}")
-        filled = None
-    if filled is None:
-        return await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
-    if filled.asked_model:
-        taken = [sum(pair) for pair in zip(*(filled.usage or {}).values(), strict=False)] or [0, 0]
-        clock.model(filled.seconds, SimpleNamespace(prompt_tokens=taken[0], completion_tokens=taken[1]), len(filled.done))
-    clock.typed_chars += filled.typed
-    how = "in one call" if filled.asked_model else "with no model call"
-    traced.note(
-        f"== quick fill: {len(filled.done)} fields filled {how} ({filled.by_rule} by rule, {filled.recalled} from earlier answers, "
-        f"{filled.seconds:.1f}s), {len(filled.left)} left"
-    )
-    if filled.blocked:
-        return Report("blocked", f"{filled.blocked}\n{filled.summary()}", blocked_by="missing_info", steps=1)
-    # Where every field the form has is a plain one the pass reads, nothing left means the form is done; elsewhere (Ashby draws
-    # its yes or no questions as two buttons) the agent looks once.
-    if driver is not None and driver.unfilled and not filled.left:
-        # The vendor's own markup says which required questions show no answer: those go to the agent, named.
-        empty = await session.call_tool("browser_evaluate", {"expression": driver.unfilled})
-        with suppress(ValueError):
-            named = [] if getattr(empty, "isError", True) else json.loads(tool_text(empty) or "[]")
-            filled.left.extend(str(label) for label in named if label)
+    whole: Filled | None = None
+    for step in range(max(1, driver.steps if driver else 1)):
+        try:
+            filled = await quick_fill(session, client, model, brief, cv_file, typed_limit, known, driver.extra if driver else "")
+        except Exception as error:  # noqa: BLE001  The pass is a shortcut: when it fails, the agent fills the form as before.
+            traced.note(f"== quick fill failed, the agent fills the form: {type(error).__name__}")
+            filled = None
+        if filled is not None and whole is not None and filled.seen == whole.seen:
+            # "Next" did not move the form (a required entry the pass does not make, a banner over the button): the agent takes it.
+            traced.note("== the next step did not open: the agent takes the form")
+            break
+        if filled is None:
+            if whole is None:
+                return await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
+            break
+        if filled.asked_model:
+            taken = [sum(pair) for pair in zip(*(filled.usage or {}).values(), strict=False)] or [0, 0]
+            clock.model(filled.seconds, SimpleNamespace(prompt_tokens=taken[0], completion_tokens=taken[1]), len(filled.done))
+        clock.typed_chars += filled.typed
+        how = "in one call" if filled.asked_model else "with no model call"
+        traced.note(
+            f"== quick fill{f' (step {step + 1})' if step else ''}: {len(filled.done)} fields filled {how} ({filled.by_rule} by rule, "
+            f"{filled.recalled} from earlier answers, {filled.seconds:.1f}s), {len(filled.left)} left"
+        )
+        whole = filled if whole is None else whole.joined(filled)
+        if whole.blocked:
+            return Report("blocked", f"{whole.blocked}\n{whole.summary()}", blocked_by="missing_info", steps=1)
+        if driver is not None and driver.unfilled and not whole.left:
+            # The vendor's own markup says which required questions show no answer: those go to the agent, named.
+            empty = await session.call_tool("browser_evaluate", {"expression": driver.unfilled})
+            with suppress(ValueError):
+                named = [] if getattr(empty, "isError", True) else json.loads(tool_text(empty) or "[]")
+                whole.left.extend(str(label) for label in named if label)
+        # A form in steps goes on to the next one by code while nothing required is left on this one.
+        if whole.left or driver is None or not driver.next or not (onward := await _control(session, driver.next)):
+            break
+        if getattr(await session.call_tool("browser_click", {"selector": onward}), "isError", True):
+            break
+        traced.note(f"== next step by code: {onward}")
+        await asyncio.sleep(STEP_SETTLE_S)
+    assert whole is not None
     sure = vendor in SURE_VENDORS or (driver is not None and driver.sure)
-    if not filled.left and sure and (selector := await submit_control(session)):
-        return Report("ready", filled.summary(), selector, steps=1)
-    report = await fill_form(session, tools, client, model, brief + filled.handover(), guidance, page_rules, pictures, typed_limit)
+    if not whole.left and sure and (selector := await (_control(session, driver.submit) if driver and driver.submit else submit_control(session))):
+        return Report("ready", whole.summary(), selector, steps=1)
+    report = await fill_form(session, tools, client, model, brief + whole.handover(), guidance, page_rules, pictures, typed_limit)
     return replace(report, steps=report.steps + 1)
+
+
+# How long a form in steps is given to draw its next step after the click.
+STEP_SETTLE_S = 1.5
+
+
+async def _control(session: Browser, expression: str) -> str:
+    """The selector a driver's script names on the page, or "" when it names none."""
+    result = await session.call_tool("browser_evaluate", {"expression": expression})
+    if getattr(result, "isError", True):
+        return ""
+    with suppress(ValueError):
+        found = json.loads(tool_text(result) or '""')
+        return found if isinstance(found, str) else ""
+    return ""
 
 
 def _not_ready(report: Report) -> Outcome:

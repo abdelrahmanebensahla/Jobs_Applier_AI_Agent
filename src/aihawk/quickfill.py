@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -236,6 +237,16 @@ class Filled:
     by_rule: int = 0
     recalled: int = 0
     asked_model: bool = False
+    # The fields the pass read on this page, by selector or label: a step that did not move reads the same ones again.
+    seen: tuple[str, ...] = ()
+
+    def joined(self, later: Filled) -> Filled:
+        """This pass and the next step's, as one."""
+        return Filled(
+            self.done + later.done, self.left + later.left, later.blocked or self.blocked, self.seconds + later.seconds,
+            later.usage if later.asked_model else self.usage, self.typed + later.typed, self.by_rule + later.by_rule,
+            self.recalled + later.recalled, self.asked_model or later.asked_model, later.seen,
+        )
 
     def summary(self) -> str:
         shown = "; ".join(f"{label}: {value}" for label, value in self.done)
@@ -352,6 +363,9 @@ async def _fill_one(session: Any, item: dict[str, Any], value: str, cv_file: Pat
         return not getattr(await session.call_tool(name, arguments), "isError", True)
 
     if kind in ("text", "textarea"):
+        if item.get("national"):
+            # A phone field whose dial code is a list of its own takes the number without it.
+            value = re.sub(r"^\s*(\+|00)\d{1,3}[\s.-]*", "", value)
         text = shorter(plain_dashes(value), typed_limit)
         return (text, len(text)) if await ok("browser_type", {"selector": selector, "text": text}) else ("", 0)
     if kind == "select":
@@ -407,7 +421,7 @@ async def quick_fill(
     fields = await read_fields(session, extra)
     if not fields:
         return None
-    filled = Filled()
+    filled = Filled(seen=tuple(str(item.get("selector") or item.get("label") or "") for item in fields))
     answers: dict[str, str] = {}
     source: dict[str, str] = {}
     if known is not None:

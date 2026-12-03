@@ -10,6 +10,8 @@ script. A vendor's driver adds what is its own:
 - `unfilled`: a script that names the required questions still empty after the pass, in the vendor's own markup. The form
   goes to the agent with them named, rather than being sent and refused.
 - `sure`: whether, once nothing is left, the form is ready to send with no agent looking.
+- `next`, `submit` and `steps`: a form in steps is filled one step at a time, and the next step's control clicked, while
+  nothing required is left; `submit` names the send control where it sits in a shadow root.
 - `done_urls` and `done_texts`: what the page shows once an application went. After a send, a page that shows one of them
   (and no longer shows the send control, for a text) is confirmed by code, and the verifying model is not asked.
 
@@ -33,6 +35,11 @@ class Driver:
     sure: bool = False
     done_urls: tuple[str, ...] = ()
     done_texts: tuple[str, ...] = ()
+    # A form in steps: a script giving the selector of the control that goes to the next step ("" on the last), and of the
+    # control that sends, where the page's own reading (quickfill.SUBMIT_CONTROL) cannot reach it.
+    next: str = ""
+    submit: str = ""
+    steps: int = 1
 
     def confirmed(self, url: str, text: str, form_shown: bool) -> str:
         """The evidence that the page confirms a sent application, or "" when code cannot tell."""
@@ -183,7 +190,67 @@ LEVER_FIELDS = (
 })()"""
 )
 
+# SmartRecruiters' "Easy apply" (oneclick-ui), read from a live form on 2026-12-03: web components (spl-input, spl-textarea,
+# spl-phone-field, spl-dropzone) whose controls sit in open shadow roots, out of reach of document.querySelectorAll. Each host
+# carries the question in its `label` attribute and `required` on itself; the control is reached with a selector that goes
+# through the host ("spl-input#email-input >> input"). The phone field takes the national number: the dial code is its own
+# list. The city box and the dropzone that autofills from a resume are left alone.
+SMARTRECRUITERS_FIELDS = r"""(() => {
+  const clean = t => String(t || '').replace(/[\u2731*]/g, '').replace(/\s+/g, ' ').trim();
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const hostSelector = host => host.tagName.toLowerCase() + (host.id ? '#' + CSS.escape(host.id) : host.getAttribute('data-test') ? '[data-test="' + host.getAttribute('data-test') + '"]' : '');
+  const fields = [];
+  // `within` is the component whose shadow root is walked: a box inside a city or phone component is that component's.
+  const walk = (root, within) => {
+    for (const host of root.querySelectorAll('*')) {
+      if (!host.shadowRoot) continue;
+      const tag = host.tagName.toLowerCase();
+      if (tag === 'spl-select-option' || tag === 'spl-dropdown-item') continue;
+      const label = clean(host.getAttribute('label') || '');
+      const required = host.hasAttribute('required') && host.getAttribute('required') !== 'false';
+      if ((tag === 'spl-input' || tag === 'spl-textarea') && !within && host.id) {
+        const control = host.shadowRoot.querySelector('input, textarea');
+        if (control && label && shown(host))
+          fields.push({ kind: tag === 'spl-textarea' ? 'textarea' : 'text', label: label.slice(0, 200), selector: hostSelector(host) + ' >> ' + control.tagName.toLowerCase(), required, now: control.value || '' });
+      } else if (tag === 'spl-phone-field' && host.id) {
+        const inner = host.shadowRoot.querySelector('spl-input');
+        const control = inner && inner.shadowRoot && inner.shadowRoot.querySelector('input');
+        if (control) fields.push({ kind: 'text', national: true, label: label || 'Phone number', selector: hostSelector(host) + ' >> input[type=tel]', required, now: control.value || '' });
+      } else if (tag === 'spl-dropzone' && host.getAttribute('data-test') === 'resume-upload') {
+        const control = host.shadowRoot.querySelector('input[type=file]');
+        const named = /\.(pdf|docx?|txt|rtf|odt)\b/i.test(host.innerText || '') ? 'attached' : '';
+        if (control) fields.push({ kind: 'file', label: 'Resume', selector: hostSelector(host) + ' >> input[type=file]', required, opener: '', now: named || Array.from(control.files || []).map(f => f.name).join(', ') });
+      }
+      walk(host.shadowRoot, within || (['spl-autocomplete', 'spl-phone-field'].includes(tag) ? tag : ''));
+    }
+  };
+  walk(document, '');
+  return fields;
+})()"""
+
+# The footer's buttons: "Next" on every step but the last, the send control on the last. Each is an spl-button whose own
+# button sits in its shadow root.
+SMARTRECRUITERS_NEXT = r"""(() => {
+  const hosts = Array.from(document.querySelectorAll('spl-button')).filter(h => h.offsetWidth || h.offsetHeight);
+  const next = hosts.find(h => /^\s*next\s*$/i.test(h.innerText || h.textContent || ''));
+  if (!next) return '';
+  return next.getAttribute('data-test') ? 'spl-button[data-test="' + next.getAttribute('data-test') + '"] >> button' : 'spl-button:has-text("Next") >> button';
+})()"""
+SMARTRECRUITERS_SUBMIT = r"""(() => {
+  const host = document.querySelector('[data-test=footer-submit]');
+  return host && (host.offsetWidth || host.offsetHeight) ? '[data-test=footer-submit] >> button' : '';
+})()"""
+
 DRIVERS: dict[str, Driver] = {
+    # Not sure: the steps after the first ("Preliminary questions") have not been read from a live form yet, so the agent looks
+    # at the last step with every earlier one done.
+    "smartrecruiters": Driver(
+        "smartrecruiters",
+        extra=SMARTRECRUITERS_FIELDS,
+        next=SMARTRECRUITERS_NEXT,
+        submit=SMARTRECRUITERS_SUBMIT,
+        steps=4,
+    ),
     "lever": Driver(
         "lever",
         extra=LEVER_FIELDS,
