@@ -1,0 +1,63 @@
+<!doctype html><html><head><title>Easy apply - Support Engineer - Acme</title></head><body>
+<!-- SmartRecruiters' "Easy apply" as a live form showed its first step on 2026-12-03 (jobs.smartrecruiters.com/oneclick-ui, read
+     only, nothing sent): web components whose controls sit in open shadow roots, each host carrying its question in `label`
+     and `required` on itself. Cut down to one field of each kind. The second step stands in for "Preliminary questions", which
+     has not been read from a live form. -->
+<main id="step-1">
+  <spl-dropzone data-test="apply-with-resume-container" label="Apply with your resume"></spl-dropzone>
+  <spl-input id="first-name-input" label="First name" required></spl-input>
+  <spl-input id="last-name-input" label="Last name" required></spl-input>
+  <spl-input id="email-input" label="Email" type="email" required></spl-input>
+  <spl-input id="confirm-email-input" label="Confirm your email" type="email" required></spl-input>
+  <spl-autocomplete id="spl-form-element_10" data-test="location-autocomplete" label="City"></spl-autocomplete>
+  <spl-phone-field id="spl-form-element_5" label="Phone number" required></spl-phone-field>
+  <spl-input id="linkedin-input" label="LinkedIn"></spl-input>
+  <spl-dropzone data-test="resume-upload" label="Resume"></spl-dropzone>
+  <spl-textarea id="hiring-manager-message-input" label="Message to the Hiring Team"></spl-textarea>
+  <spl-button data-test="footer-next">Next</spl-button>
+</main>
+<main id="step-2" hidden>
+  <spl-input id="question_9f1" label="Do you have a valid driver's licence?" required></spl-input>
+  <spl-button data-test="footer-submit">Submit</spl-button>
+</main>
+<script>
+  const field = (host, inner) => { const root = host.attachShadow({ mode: 'open' }); root.innerHTML = `<label>${host.getAttribute('label') || ''}</label>` + inner; return root; };
+  customElements.define('spl-input', class extends HTMLElement { connectedCallback() {
+    if (this.shadowRoot) return;
+    field(this, `<input id="${this.id}" type="${this.getAttribute('type') || 'text'}">`);
+  } });
+  customElements.define('spl-textarea', class extends HTMLElement { connectedCallback() { if (!this.shadowRoot) field(this, `<textarea id="${this.id}"></textarea>`); } });
+  customElements.define('spl-autocomplete', class extends HTMLElement { connectedCallback() {
+    if (!this.shadowRoot) field(this, `<spl-input id="${this.id}" label="City"></spl-input>`);
+  } });
+  customElements.define('spl-phone-field', class extends HTMLElement { connectedCallback() {
+    if (!this.shadowRoot) field(this, `<button aria-label="Country code" role="combobox">+1</button><spl-input id="${this.id}" type="tel"></spl-input>`);
+  } });
+  customElements.define('spl-dropzone', class extends HTMLElement { connectedCallback() {
+    if (!this.shadowRoot) field(this, `<div>Choose a file or drop it here</div><input type="file" id="dz-${this.getAttribute('data-test')}">`);
+  } });
+  customElements.define('spl-button', class extends HTMLElement { connectedCallback() {
+    if (this.shadowRoot) return;
+    const root = this.attachShadow({ mode: 'open' });
+    root.innerHTML = `<button type="button">${this.textContent}</button>`;
+    root.querySelector('button').addEventListener('click', () => this.dispatchEvent(new CustomEvent('press', { bubbles: true })));
+  } });
+  document.querySelector('[data-test=footer-next]').addEventListener('press', () => {
+    const value = id => document.querySelector('#' + id).shadowRoot.querySelector('input, textarea').value;
+    const phone = document.querySelector('spl-phone-field').shadowRoot.querySelector('spl-input').shadowRoot.querySelector('input').value;
+    const resume = document.querySelector('[data-test=resume-upload]').shadowRoot.querySelector('input').files.length;
+    const missing = ['first-name-input', 'last-name-input', 'email-input', 'confirm-email-input'].filter(id => !value(id));
+    if (!phone) missing.push('phone');
+    document.body.dataset.step1 = JSON.stringify({ first: value('first-name-input'), email: value('email-input'), confirm: value('confirm-email-input'),
+      phone, linkedin: value('linkedin-input'), resume, autofill: document.querySelector('[data-test=apply-with-resume-container]').shadowRoot.querySelector('input').files.length, missing });
+    if (missing.length) return;
+    document.querySelector('#step-1').hidden = true;
+    document.querySelector('#step-2').hidden = false;
+  });
+  document.querySelector('[data-test=footer-submit]').addEventListener('press', () => {
+    if (!document.querySelector('#question_9f1').shadowRoot.querySelector('input').value) { document.body.dataset.missing = 'licence'; return; }
+    document.body.dataset.sent = '1';
+    document.querySelector('#step-2').outerHTML = '<h2>Thank you for applying!</h2><p>Your application has been submitted.</p>';
+  });
+</script>
+</body></html>
