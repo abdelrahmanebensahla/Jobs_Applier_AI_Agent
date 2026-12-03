@@ -1,0 +1,146 @@
+"""What code knows about one vendor's form, so that its form is filled, checked and confirmed with no model.
+
+The one-pass fill (quickfill.py) reads the fields every form shares: inputs, lists, radio buttons, boxes and dropdowns drawn by
+script. A vendor's driver adds what is its own:
+
+- `extra`: a script that reads the vendor's own controls as fields of the kinds the pass fills. Ashby draws a yes or no
+  question as two buttons; read as a "radio" field with the buttons as its options, it is answered by rule or from earlier
+  answers and clicked like any radio button. An entry with "patch" corrects the field read at the same selector: its label
+  and whether it is required, or with "drop" takes it out (Ashby's "Autofill from resume" upload).
+- `unfilled`: a script that names the required questions still empty after the pass, in the vendor's own markup. The form
+  goes to the agent with them named, rather than being sent and refused.
+- `sure`: whether, once nothing is left, the form is ready to send with no agent looking.
+- `done_urls` and `done_texts`: what the page shows once an application went. After a send, a page that shows one of them
+  (and no longer shows the send control, for a text) is confirmed by code, and the verifying model is not asked.
+
+Anything a driver does not settle goes the old way: the model for unmatched questions, the agent for what is left, the
+verifying model for a page it does not recognise.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from aihawk.quickfill import CSS_PATH
+
+
+@dataclass(frozen=True)
+class Driver:
+    vendor: str
+    extra: str = ""
+    unfilled: str = ""
+    sure: bool = False
+    done_urls: tuple[str, ...] = ()
+    done_texts: tuple[str, ...] = ()
+
+    def confirmed(self, url: str, text: str, form_shown: bool) -> str:
+        """The evidence that the page confirms a sent application, or "" when code cannot tell."""
+        address = url.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+        for pattern in self.done_urls:
+            if re.search(pattern, address):
+                return f"the page moved to {address}"
+        if form_shown:
+            return ""
+        said = " ".join(text.split())
+        for pattern in self.done_texts:
+            if found := re.search(pattern, said, re.IGNORECASE):
+                return f'the page says "{found.group(0)}"'
+        return ""
+
+
+# Ashby's own markup, read from a live form on 2026-12-03. Its yes or no questions: a pair of buttons, "Yes" and "No", under the question's title. The chosen one carries a class
+# with "active" or "selected" in it, or aria-pressed. Read as radio fields so the pass answers and clicks them.
+ASHBY_YES_NO = (
+    "(() => {"
+    + CSS_PATH
+    + r"""
+  const clean = t => String(t || '').replace(/[✱*]/g, '').replace(/\s+/g, ' ').trim();
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const chosen = b => b.getAttribute('aria-pressed') === 'true' || /active|selected|checked/i.test(String(b.className));
+  const fields = [];
+  const seen = new Set();
+  for (const button of document.querySelectorAll('button')) {
+    const box = button.parentElement;
+    if (!box || seen.has(box)) continue;
+    const buttons = Array.from(box.children).filter(el => el.tagName === 'BUTTON' && shown(el));
+    const names = buttons.map(b => clean(b.innerText).toLowerCase());
+    if (buttons.length !== 2 || names[0] !== 'yes' || names[1] !== 'no') continue;
+    seen.add(box);
+    const titled = 'label, legend, [class*=title], [id$=label]';
+    const entry = box.closest('.ashby-application-form-field-entry, fieldset');
+    const before = box.previousElementSibling;
+    const title = box.querySelector(titled) || (entry && entry.querySelector(titled)) || (before && before.matches(titled) ? before : null);
+    let raw = title && !title.contains(box) ? title.innerText : '';
+    if (!raw) raw = Array.from(box.childNodes).filter(n => !(n.tagName === 'BUTTON')).map(n => n.textContent).join(' ');
+    const required = /[*✱]\s*$/.test(String(raw).trim()) || !!(title && /required/i.test(String(title.className)));
+    const options = buttons.map(b => ({ label: clean(b.innerText), selector: cssPath(b), checked: chosen(b) }));
+    const now = options.filter(o => o.checked).map(o => o.label).join(' | ');
+    fields.push({ kind: 'radio', label: clean(raw).slice(0, 200), selector: '', required, options, now });
+  }
+  // Ashby names a question in its entry's title, which is not always tied to the control (the location box has no id), and marks
+  // it required with a class, not a star. The upload that autofills the form from a resume is not a field: left alone.
+  for (const entry of document.querySelectorAll('.ashby-application-form-field-entry')) {
+    const title = entry.querySelector('.ashby-application-form-question-title');
+    if (!title) continue;
+    const required = /required/i.test(String(title.className));
+    for (const el of entry.querySelectorAll('input:not([type=radio]):not([type=checkbox]):not([type=hidden]), textarea, select'))
+      fields.push({ patch: true, selector: cssPath(el), label: clean(title.innerText).slice(0, 200), required });
+  }
+  // A radio group's title carries "required" as a class: the group, read by its first button, is patched.
+  for (const set of document.querySelectorAll('.ashby-application-form-input-radio-group')) {
+    const title = set.querySelector('.ashby-application-form-question-title');
+    const first = set.querySelector('input[type=radio]');
+    if (title && first) fields.push({ patch: true, option: cssPath(first), label: clean(title.innerText).slice(0, 200), required: /required/i.test(String(title.className)) });
+  }
+  // A group of boxes names each box after its option, so the page reads as so many lone boxes: they are dropped and the group
+  // is read as one "checkboxes" field under its title.
+  for (const set of document.querySelectorAll('.ashby-application-form-input-checkbox-group')) {
+    const title = set.querySelector('.ashby-application-form-question-title');
+    const boxes = Array.from(set.querySelectorAll('input[type=checkbox]'));
+    if (!title || !boxes.length) continue;
+    const options = boxes.map(el => {
+      const target = shown(el) ? el : (el.labels && el.labels[0]) || el;
+      return { label: clean((el.labels && el.labels[0] && el.labels[0].innerText) || el.name), selector: cssPath(target), checked: el.checked };
+    });
+    for (const option of options) fields.push({ patch: true, drop: true, selector: option.selector });
+    fields.push({ kind: 'checkboxes', label: clean(title.innerText).slice(0, 200), selector: '', required: /required/i.test(String(title.className)),
+      options, now: options.filter(o => o.checked).map(o => o.label).join(' | ') });
+  }
+  for (const el of document.querySelectorAll('input[type=file]'))
+    if (el.closest('[class*=autofill i]') || /autofill/i.test(String(el.parentElement && el.parentElement.innerText)))
+      fields.push({ patch: true, drop: true, selector: cssPath(el) });
+  return fields;
+})()"""
+)
+
+# The required Ashby questions that show no answer: no text, no file, no choice made.
+ASHBY_UNFILLED = r"""(() => {
+  const clean = t => String(t || '').replace(/[✱*]/g, '').replace(/\s+/g, ' ').trim();
+  const empty = [];
+  for (const entry of document.querySelectorAll('.ashby-application-form-field-entry')) {
+    const title = entry.querySelector('.ashby-application-form-question-title, label');
+    if (!title || !(/required/i.test(String(title.className)) || /[*✱]\s*$/.test(title.innerText.trim()))) continue;
+    const typed = Array.from(entry.querySelectorAll('input:not([type=radio]):not([type=checkbox]):not([type=file]), textarea, select')).some(el => el.value);
+    const ticked = !!entry.querySelector('input:checked');
+    const filed = Array.from(entry.querySelectorAll('input[type=file]')).some(el => el.files && el.files.length);
+    const pressed = Array.from(entry.querySelectorAll('button')).some(b => b.getAttribute('aria-pressed') === 'true' || /active|selected/i.test(String(b.className)));
+    const shownFile = /\.(pdf|docx?|txt|rtf)\b/i.test(entry.innerText);
+    if (!(typed || ticked || filed || pressed || shownFile)) empty.push(clean(title.innerText).slice(0, 120));
+  }
+  return empty;
+})()"""
+
+DRIVERS: dict[str, Driver] = {
+    "ashby": Driver(
+        "ashby",
+        extra=ASHBY_YES_NO,
+        unfilled=ASHBY_UNFILLED,
+        sure=True,
+        done_texts=(r"application was successfully submitted", r"thank(s| you) for applying"),
+    ),
+}
+
+
+def driver_for(vendor: str) -> Driver | None:
+    return DRIVERS.get(vendor)

@@ -1,0 +1,149 @@
+"""Vendor drivers (drivers.py) on a copy of a live Ashby form: filled, checked and confirmed with no agent turn and no
+verifying model, the model asked once and only about the questions no rule or earlier answer settles."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from aihawk.apply import run_on_page
+from aihawk.database import Job
+from aihawk.drivers import DRIVERS, driver_for
+from aihawk.quickfill import read_fields
+from test_quick_fill import ANSWERS, CV, REPLIES, Chromium, Model, form_calls, no_wait_after_a_send, on_form  # noqa: F401
+
+LIVE = {
+    "intend to work from": "Jersey City, NJ",
+    "how many cases": "About 10 a day",
+    "accurately reflect": "Yes! My responses reflect my voice and experience.",
+}
+
+
+@pytest.fixture
+def cv_file(tmp_path: Path) -> Path:
+    path = tmp_path / "ada-resume.pdf"
+    path.write_bytes(b"%PDF-1.4 a CV")
+    return path
+
+
+@pytest.fixture
+def replies() -> Any:
+    REPLIES.update(LIVE)
+    yield
+    for word in LIVE:
+        del REPLIES[word]
+
+
+def verify_calls(model: Model) -> list[dict[str, Any]]:
+    return [request for request in model.requests if request.get("response_format") and "one a line:" not in request["messages"][1]["content"]]
+
+
+def test_ashby_fields_read_with_titles_required_marks_and_groups() -> None:
+    async def work(browser: Chromium, page: Any) -> Any:
+        return await read_fields(browser, DRIVERS["ashby"].extra)
+
+    fields = asyncio.run(on_form("ashby_live", work))
+    by_label = {item["label"]: item for item in fields}
+    # The city box has no id: its label is the entry's title, not its placeholder, and the title's class makes it required.
+    assert by_label["What country do you intend to work from?"]["kind"] == "choice"
+    assert by_label["What country do you intend to work from?"]["required"]
+    sponsor = by_label["Will you now or in the future require sponsorship for employment visa status to work in this location?"]
+    assert sponsor["kind"] == "radio" and sponsor["required"] and [o["label"] for o in sponsor["options"]] == ["Yes", "No"]
+    assert by_label["Do your answers accurately reflect your individual perspective and experience?"]["required"]
+    ethnicity = by_label["Which ethnicity(ies) do you identify with? Please select all that apply."]
+    assert ethnicity["kind"] == "checkboxes" and not ethnicity["required"] and len(ethnicity["options"]) == 3
+    # The lone boxes the group is made of, and the upload that autofills the form, are not fields.
+    assert "White" not in by_label and "Autofill from resume" not in by_label
+    assert [item["label"] for item in fields if item["kind"] == "file"] == ["Resume"]
+
+
+def test_an_ashby_form_is_filled_sent_and_confirmed_with_no_agent(cv_file: Path, tmp_path: Path, replies: Any) -> None:
+    model = Model()
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        job = Job("a", "Acme", "Support Specialist", "NYC", "https://jobs.ashbyhq.com/acme/1", "https://jobs.ashbyhq.com/acme/1/application", "")
+        outcome = await run_on_page(browser, [], model, "m", job, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+        state = await page.evaluate(
+            "({sent: document.body.dataset.sent || '', missing: document.body.dataset.missing || '', autofill: document.body.dataset.autofill || ''})"
+        )
+        return outcome, state
+
+    outcome, state = asyncio.run(on_form("ashby_live", work))
+    assert state == {"sent": "1", "missing": "", "autofill": "0"}
+    assert outcome.status == "submitted" and "read by code" in outcome.summary
+    assert model.agent_turns() == 0 and verify_calls(model) == []
+    # One call, for the three questions no rule settles; name, email, CV, LinkedIn and sponsorship came by rule.
+    asked = form_calls(model)
+    assert len(asked) == 1
+    labels = {json.loads(line)["label"] for line in asked[0]["messages"][1]["content"].split("one a line:\n", 1)[1].splitlines()}
+    assert labels == {
+        "What country do you intend to work from?",
+        "In your current or most recent role, how many cases do you solve on a daily or weekly basis?",
+        "Do your answers accurately reflect your individual perspective and experience?",
+    }
+
+
+def test_a_dry_run_leaves_every_answer_on_the_form(cv_file: Path, tmp_path: Path, replies: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AIHAWK_DRY_RUN", "1")
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        job = Job("a", "Acme", "Support Specialist", "NYC", "https://jobs.ashbyhq.com/acme/1", "https://jobs.ashbyhq.com/acme/1/application", "")
+        outcome = await run_on_page(browser, [], Model(), "m", job, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+        state = await page.evaluate("""() => ({
+            name: document.querySelector('#_systemfield_name').value, email: document.querySelector('#_systemfield_email').value,
+            linkedin: document.querySelector('#linkedin-q').value, resume: document.querySelector('#_systemfield_resume').files.length,
+            autofill: document.querySelector('#autofill-input').files.length,
+            sponsorship: document.querySelector('.ashby-application-form-input-yesno [aria-pressed=true]').innerText,
+            city: document.querySelector('[role=combobox]').value, cases: document.querySelector('#cases-q').value,
+            voice: document.querySelector('input[name=voice-q]:checked').id,
+            ethnicity: Array.from(document.querySelectorAll('fieldset input[type=checkbox]:checked')).map(el => el.name),
+            sent: document.body.dataset.sent || ''})""")
+        return outcome, state
+
+    outcome, state = asyncio.run(on_form("ashby_live", work))
+    assert state == {
+        "name": "Ada Rossi",
+        "email": "ada@example.org",
+        "linkedin": "linkedin.com/in/ada-rossi",
+        "resume": 1,
+        "autofill": 0,
+        # Ada needs no sponsorship: the stored answer, by rule. The city is the option the lookup offered, clicked.
+        "sponsorship": "No",
+        "city": "Jersey City, New Jersey, United States",
+        "cases": "About 10 a day",
+        "voice": "voice-q-labeled-radio-0",
+        "ethnicity": state["ethnicity"],
+        "sent": "",
+    }
+    assert set(state["ethnicity"]) <= {"I prefer not to answer"}
+    assert outcome.reason == "dry_run" or "Dry run" in outcome.summary
+
+
+def test_a_required_question_left_empty_goes_to_the_agent_named(cv_file: Path, tmp_path: Path) -> None:
+    from test_quick_fill import tool_call
+
+    # No reply for the three open questions: they stay empty, and the agent is told which.
+    model = Model([tool_call("finish_form", "c1", status="blocked", summary="left", submit_selector="", blocked_by="missing_info", made_account=False)])
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        job = Job("a", "Acme", "Support Specialist", "NYC", "https://jobs.ashbyhq.com/acme/1", "https://jobs.ashbyhq.com/acme/1/application", "")
+        return await run_on_page(browser, [], model, "m", job, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+
+    outcome = asyncio.run(on_form("ashby_live", work))
+    handed = next(request for request in model.requests if request.get("tools"))["messages"][1]["content"]
+    assert "- In your current or most recent role, how many cases" in handed.split("Still to do:", 1)[1]
+    assert outcome.status == "blocked"
+
+
+def test_confirmation_by_code_needs_the_form_gone_or_the_address() -> None:
+    ashby = DRIVERS["ashby"]
+    words = "Your application was successfully submitted. We'll contact you if there are next steps."
+    assert ashby.confirmed("https://jobs.ashbyhq.com/acme/1/application", words, form_shown=False)
+    # The same words with the send control still shown prove nothing: the model reads that page.
+    assert not ashby.confirmed("https://jobs.ashbyhq.com/acme/1/application", words, form_shown=True)
+    assert not ashby.confirmed("https://jobs.ashbyhq.com/acme/1/application", "Please fill in the required fields", form_shown=False)
+    assert driver_for("workday") is None

@@ -12,6 +12,7 @@ nothing left and one send control needs no agent at all. A page that shows no fo
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from dataclasses import dataclass, field
@@ -133,6 +134,26 @@ OPEN_OPTIONS = r"""(() => Array.from(document.querySelectorAll('[role=option]'))
   .map(el => String(el.innerText || '').replace(/\s+/g, ' ').trim())
   .filter(Boolean).slice(0, 60))()"""
 
+# The selector of the shown option that best names the wanted words: the same text, else one that starts with them, else
+# one that holds them, else one that starts with the words before a comma ("Jersey City, NJ" picks "Jersey City, New
+# Jersey, United States"); else the first option shown when `first` is set. "" when none is shown.
+PICK_OPTION = (
+    "((wanted, first) => {"
+    + CSS_PATH
+    + r"""
+  const norm = t => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const options = Array.from(document.querySelectorAll('[role=option]')).filter(el => el.offsetWidth || el.offsetHeight);
+  const want = norm(wanted);
+  const head = want.split(',')[0].trim();
+  const found = options.find(o => norm(o.innerText) === want) || options.find(o => norm(o.innerText).startsWith(want))
+    || options.find(o => norm(o.innerText).includes(want)) || (head && options.find(o => norm(o.innerText).startsWith(head)))
+    || (first ? options[0] : null);
+  return found ? cssPath(found) : '';
+})"""
+)
+# How long a dropdown that looks its options up as one types (a city, a school) is waited for, in reads a quarter second apart.
+OPTION_READS = 10
+
 # The one control that sends the form: a submit button of the form, else the one button that says so.
 SUBMIT_CONTROL = (
     "(() => {"
@@ -242,11 +263,32 @@ async def _json(session: Any, expression: str) -> Any:
         return None
 
 
-async def read_fields(session: Any) -> list[dict[str, Any]]:
-    """The page's fields, each with a short key ("f1", "f2", ...), and the options of each custom dropdown opened and read."""
+async def read_fields(session: Any, extra: str = "") -> list[dict[str, Any]]:
+    """The page's fields, each with a short key ("f1", "f2", ...), and the options of each custom dropdown opened and read.
+    `extra` is a vendor's script (drivers.py) that reads its own controls as more fields."""
     fields = await _json(session, FORM_FIELDS)
     if not isinstance(fields, list):
         return []
+    if extra and isinstance(more := await _json(session, extra), list):
+        more = [item for item in more if isinstance(item, dict)]
+        patches = {item.get("selector") or "": item for item in more if item.get("patch") and item.get("selector")}
+        patches.update({"option:" + str(item["option"]): item for item in more if item.get("patch") and item.get("option")})
+
+        def patch_of(item: dict[str, Any]) -> dict[str, Any] | None:
+            if item.get("selector"):
+                return patches.get(item["selector"])
+            options = item.get("options") or []
+            return patches.get("option:" + str(options[0].get("selector"))) if options and isinstance(options[0], dict) else None
+
+        for item in fields:
+            if isinstance(item, dict) and (patch := patch_of(item)):
+                item["drop"] = bool(patch.get("drop"))
+                if patch.get("label"):
+                    item["label"] = patch["label"]
+                if "required" in patch:
+                    item["required"] = bool(item.get("required") or patch["required"])
+        fields = [item for item in fields if isinstance(item, dict) and not item.get("drop")]
+        fields = [*fields, *(item for item in more if not item.get("patch"))][:MOST_FIELDS]
     fields = [item for item in fields if isinstance(item, dict) and item.get("kind")]
     opened = 0
     for number, item in enumerate(fields, 1):
@@ -328,6 +370,14 @@ async def _fill_one(session: Any, item: dict[str, Any], value: str, cv_file: Pat
         text = str(_match(options, value) or value) if options else value
         if not (await ok("browser_click", {"selector": selector}) and await ok("browser_type", {"selector": selector, "text": text})):
             return "", 0
+        # The option is clicked when one shows that names the answer: a list that looks its options up as one types (a city)
+        # draws them a moment later, and Enter before then picks nothing. With none shown, Enter picks what the list offers.
+        for read in range(OPTION_READS):
+            found = await _json(session, f"{PICK_OPTION}({json.dumps(text)}, true)")
+            if found and await ok("browser_click", {"selector": found}):
+                return text, len(text)
+            if read < OPTION_READS - 1:
+                await asyncio.sleep(0.25)
         return (text, len(text)) if await ok("browser_press_key", {"key": "Enter"}) else ("", 0)
     if kind == "file":
         if "resume" not in value.casefold() and "cv" not in value.casefold():
@@ -345,12 +395,13 @@ def _settled(item: dict[str, Any]) -> bool:
 
 async def quick_fill(
     session: Any, client: Gateway, model: str, brief: str, cv_file: Path, typed_limit: int = 0, known: Known | None = None,
+    extra: str = "",
 ) -> Filled | None:
     """Fill the open form in one pass (see the module); None when the page shows no field to fill.
 
     With `known`, the standard fields are answered by rule and questions met before from earlier answers (known.py), and the
     model is asked only about what is left, and only when a required field is among it."""
-    fields = await read_fields(session)
+    fields = await read_fields(session, extra)
     if not fields:
         return None
     filled = Filled()
