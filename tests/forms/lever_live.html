@@ -1,0 +1,55 @@
+<!doctype html><html><head><title>Acme - Support Engineer</title></head><body>
+<!-- Lever's markup as a live form showed it on 2026-12-03 (jobs.lever.co, read only, nothing sent), cut down to one question of
+     each kind: custom questions whose title is a div and whose buttons sit in no fieldset, a send button that is type=button,
+     and the thanks page shown once sent. -->
+<form id="application-form" action="/acme/1/apply" method="POST" enctype="multipart/form-data">
+  <ul>
+    <li class="application-question resume"><label><div class="application-label">Resume/CV <span class="required">✱</span></div>
+      <div class="application-field"><a class="awesome template-btn-utility visible-resume-upload"><span class="default-label">ATTACH RESUME/CV</span>
+      <input class="application-file-input" id="resume-upload-input" name="resume" type="file" tabindex="-1"></a></div></label></li>
+    <li class="application-question"><label><div class="application-label">Full name<span class="required">✱</span></div>
+      <div class="application-field"><input type="text" name="name" required></div></label></li>
+    <li class="application-question"><label><div class="application-label">Email<span class="required">✱</span></div>
+      <div class="application-field"><input type="email" name="email" required></div></label></li>
+    <li class="application-question"><label><div class="application-label">Phone</div><div class="application-field"><input type="text" name="phone"></div></label></li>
+    <li class="application-question"><label><div class="application-label">LinkedIn URL</div><div class="application-field"><input type="text" name="urls[LinkedIn]"></div></label></li>
+  </ul>
+  <ul>
+    <li class="application-question custom-question"><div><div class="application-label full-width multiple-choice"><div class="text">Are you legally authorized to work in the country for which you are applying?<span class="required">✱</span></div></div>
+      <div class="application-field full-width required-field"><ul data-qa="multiple-choice">
+        <li><label><input type="radio" name="cards[1c71][field0]" value="Yes" required><span class="application-answer-alternative">Yes</span></label></li>
+        <li><label><input type="radio" name="cards[1c71][field0]" value="No" required><span class="application-answer-alternative">No</span></label></li></ul></div></div></li>
+    <li class="application-question custom-question"><div><div class="application-label full-width multiple-choice"><div class="text">Will you now or in the future require sponsorship for employment visa status?<span class="required">✱</span></div></div>
+      <div class="application-field full-width required-field"><ul data-qa="multiple-choice">
+        <li><label><input type="radio" name="cards[1c71][field1]" value="Yes" required><span class="application-answer-alternative">Yes</span></label></li>
+        <li><label><input type="radio" name="cards[1c71][field1]" value="No" required><span class="application-answer-alternative">No</span></label></li></ul></div></div></li>
+    <li class="application-question custom-question"><div><div class="application-label full-width dropdown"><div class="text">How many years of support experience do you have?<span class="required">✱</span></div></div>
+      <div class="application-field full-width required-field"><div class="application-dropdown"><select name="cards[3da5][field0]" required>
+        <option value="">Click Here</option><option value="0-2">0-2</option><option value="3-5">3-5</option><option value="6+">6+</option></select></div></div></div></li>
+    <li class="application-question custom-question"><div><div class="application-label full-width multiple-select"><div class="text">Language Skill(s) (Check all that apply)<span class="required">✱</span></div></div>
+      <div class="application-field full-width required-field"><ul data-qa="checkboxes">
+        <li><label><input type="checkbox" name="cards[a69a][field0]" value="English (ENG)"><span class="application-answer-alternative">English (ENG)</span></label></li>
+        <li><label><input type="checkbox" name="cards[a69a][field0]" value="Spanish (SPA)"><span class="application-answer-alternative">Spanish (SPA)</span></label></li>
+        <li><label><input type="checkbox" name="cards[a69a][field0]" value="Choose not to disclose"><span class="application-answer-alternative">Choose not to disclose</span></label></li></ul></div></div></li>
+  </ul>
+  <button id="btn-submit" type="button" class="postings-btn template-btn-submit">SUBMIT APPLICATION</button>
+</form>
+<script>
+  document.querySelector('#btn-submit').addEventListener('click', () => {
+    const missing = [];
+    const form = document.querySelector('#application-form');
+    if (!form.querySelector('[name=resume]').files.length) missing.push('resume');
+    for (const name of ['name', 'email', 'cards[3da5][field0]']) if (!form.querySelector(`[name="${name}"]`).value) missing.push(name);
+    for (const name of ['cards[1c71][field0]', 'cards[1c71][field1]']) if (!form.querySelector(`[name="${name}"]:checked`)) missing.push(name);
+    if (!form.querySelector('[name="cards[a69a][field0]"]:checked')) missing.push('languages');
+    document.body.dataset.missing = missing.join(',');
+    if (missing.length) return;
+    document.body.dataset.sent = '1';
+    document.body.dataset.answers = JSON.stringify({
+      authorized: form.querySelector('[name="cards[1c71][field0]"]:checked').value, sponsorship: form.querySelector('[name="cards[1c71][field1]"]:checked').value,
+      years: form.querySelector('[name="cards[3da5][field0]"]').value,
+      languages: Array.from(form.querySelectorAll('[name="cards[a69a][field0]"]:checked')).map(el => el.value)});
+    form.outerHTML = '<div class="application-confirmation"><h3>Application submitted!</h3><p>Thanks for applying.</p></div>';
+  });
+</script>
+</body></html>
