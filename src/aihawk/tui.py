@@ -21,7 +21,7 @@ from textual.widgets import DataTable, Footer, Input, Static
 
 from aihawk import errors
 from aihawk.apply import MAILBOXES, Outcome, Review, Verdict, mail_provider, site_of, why_not_sent
-from aihawk.config import ConfigError, key_page, key_variable, provider_name
+from aihawk.config import MAX_BROWSERS, ConfigError, key_page, key_variable, provider_name
 from aihawk.database import DatabaseError
 from aihawk.library import LibraryError, Stopped
 from aihawk.llm import account_problem, error_name, explain, not_answering, refused
@@ -58,11 +58,19 @@ def whole_days(answer: str) -> str | None:
     return None if not answer or (answer.isdigit() and int(answer) > 0) else "Type a whole number of days, like 30."
 
 
+def window_count(answer: str) -> str | None:
+    """What is wrong with the number of windows a person typed; an empty answer goes back to the default."""
+    if not answer or (answer.isdigit() and 1 <= int(answer) <= MAX_BROWSERS):
+        return None
+    return f"Type a whole number from 1 to {MAX_BROWSERS}, like 3."
+
+
 # What each setting asks, and what makes an answer wrong.
 SETTING_QUESTIONS = {
     "places": ("Where (cities or countries, separated by commas)", None),
     "exclude": ("Leave out (words in job titles, separated by commas)", None),
     "max_age_days": ("Posted within (days)", whole_days),
+    "max_browsers": (f"Browser windows at once (1 to {MAX_BROWSERS})", window_count),
 }
 # The names a site filter shows, where a vendor's own spelling is not its key with a capital.
 SITE_NAMES = {
@@ -1054,6 +1062,7 @@ class AIHawk(App[None]):
             ("places", "Where", ", ".join(config.filters.locations)),
             ("exclude", "Leave out", ", ".join(config.filters.exclude)),
             ("max_age_days", "Posted within (days)", str(config.max_age_days)),
+            ("max_browsers", "Windows at once", f"{config.max_browsers} (fewer when memory is low)"),
             ("auto_approve", "Auto-approve forms", "on: filled forms are sent without review" if config.auto_approve else "off: you review each form"),
             ("resume", "Resume", (self.session.resume_name() or "loaded") if config.cv.is_file() else "none yet"),
             ("answers", "Your answers", str(len(self.own_answers()))),

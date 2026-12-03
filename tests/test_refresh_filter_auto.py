@@ -198,3 +198,30 @@ def test_with_auto_approve_on_the_application_gets_no_review_wait(home: Path, mo
     asyncio.run(app.session.apply(item, lambda line: None))
     assert seen == [0]
     app.session.close()
+
+
+def test_settings_change_how_many_windows_run_at_once_and_refuse_a_number_out_of_range(home: Path) -> None:  # noqa: F811
+    from aihawk.screens import TextPrompt
+    from aihawk.tui import window_count
+
+    assert window_count("3") is None and window_count("") is None
+    assert window_count("0") and window_count("9") and window_count("two")
+
+    async def run() -> None:
+        app = stocked(home)
+        async with app.run_test(size=(140, 40)) as pilot:
+            app.settings()
+            await pilot.pause()
+            keys = [key for key, _, _ in app.setting_rows()]
+            for _ in range(keys.index("max_browsers")):
+                await pilot.press("down")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, TextPrompt)
+            app.screen.query_one("Input").value = ""  # type: ignore[attr-defined]
+            await pilot.press("2", "enter")
+            await pilot.pause()
+            assert app.session.config.max_browsers == 2 and load_config(home).max_browsers == 2
+            assert app.session.windows_for(5) <= 2
+
+    asyncio.run(run())
