@@ -471,7 +471,7 @@ class Session:
             outcome = await apply_to_job(
                 self.client, self.config.model, job, cv, answers, cv_file, self.config.data_dir, self.config.window_profile(window), guidance, account,
                 sees_pictures(self.config.model, self.config.vision), self.config.max_typed_chars, self.config.typing_wpm, self.config.short_typing_wpm,
-                review, self.config.review_minutes, self._account(answers, account, provider))
+                review, self.config.review_wait, self._account(answers, account, provider))
         except Exception as error:
             # One job's failure is reported and recorded; the next job still runs.
             if refused(error):

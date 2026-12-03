@@ -37,8 +37,8 @@ DEFAULT_REVIEW_MINUTES = 15
 # How many browser windows apply at once, each to its own job. 1 applies to one job at a time.
 DEFAULT_MAX_BROWSERS = 5
 # The most one form may take of the model before it is left for the person: turns, and tokens sent in all.
-DEFAULT_MAX_FORM_TURNS = 25
-DEFAULT_MAX_FORM_TOKENS = 300_000
+DEFAULT_MAX_FORM_TURNS = 60
+DEFAULT_MAX_FORM_TOKENS = 1_500_000
 # What is done with a site that wants its own sign-in before its form (Workday, Oracle, Y Combinator's Work at a Startup,
 # Wellfound, LinkedIn, Indeed): left for the person (needs_you), or tried like any other (try).
 WALLED_SITES = ("needs_you", "try")
@@ -163,6 +163,9 @@ class Config:
     short_typing_wpm: int = DEFAULT_SHORT_TYPING_WPM
     # How long a filled form waits for the person to look before the send click, in minutes; 0 sends without asking.
     review_minutes: int = DEFAULT_REVIEW_MINUTES
+    # Whether every filled form is sent without the review: off unless the person turns it on in Settings. A form the model
+    # could not finish (missing information, a screening question it may not answer) still stops and is never sent.
+    auto_approve: bool = False
     # How many browser windows apply at once, each to its own job.
     max_browsers: int = DEFAULT_MAX_BROWSERS
     # The most one form may take of the model: turns, and tokens sent in all.
@@ -171,6 +174,11 @@ class Config:
     # A site that wants its own sign-in before its form, by its name in WALLED_NAMES ("*" for the others): needs_you (not
     # opened, listed for the person) or try.
     walled_sites: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_WALLED))
+
+    @property
+    def review_wait(self) -> int:
+        """The minutes a filled form waits for the person: none when auto_approve sends every finished form."""
+        return 0 if self.auto_approve else self.review_minutes
 
     @property
     def cv(self) -> Path:
@@ -313,6 +321,12 @@ def _wpm(value: object, name: str = "typing_wpm", top: int = MAX_TYPING_WPM, zer
 def _review(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= MAX_REVIEW_MINUTES):
         raise ConfigError(f"review_minutes must be a whole number from 0 to {MAX_REVIEW_MINUTES} (0 sends without asking), not {value!r}")
+    return value
+
+
+def _flag(value: object, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{name} must be true or false, not {value!r}")
     return value
 
 
@@ -498,6 +512,7 @@ def load_config(workspace: Path) -> Config:
         walled_sites=_walled(raw.get("walled_sites")),
         max_browsers=_browsers(raw.get("max_browsers", DEFAULT_MAX_BROWSERS)),
         review_minutes=_review(raw.get("review_minutes", DEFAULT_REVIEW_MINUTES)),
+        auto_approve=_flag(raw.get("auto_approve", False), "auto_approve"),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),

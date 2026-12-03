@@ -230,6 +230,8 @@ def save_setting(config: Config, name: str, value: str) -> None:
         filters.update({"locations": words, "cities": words, "countries": []})
     elif name == "exclude":
         filters["exclude"] = words
+    elif name == "auto_approve":
+        settings[name] = value.strip().lower() in ("on", "true", "yes")
     elif value.strip():
         settings[name] = int(value) if name == "max_age_days" and value.strip().isdigit() else value.strip()
     else:
