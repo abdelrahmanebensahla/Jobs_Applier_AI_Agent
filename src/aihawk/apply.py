@@ -34,6 +34,7 @@ from mcp.types import CallToolResult, TextContent
 from aihawk.browser_server import INSTANT_VARIABLE, SHORT_WPM_VARIABLE, WPM_VARIABLE
 from aihawk.config import DRY_RUN_ENV, dry_run
 from aihawk.database import Job
+from aihawk.drivers import Driver, driver_for
 from aihawk.form_tools import form_tools
 from aihawk.form_tools import page_rules as form_page_rules
 from aihawk.known import MEMORY, Known, answers_from
@@ -766,10 +767,22 @@ async def _address_now(session: Browser) -> str:
     return ""
 
 
-async def _read_result(session: Browser, client: Gateway, model: str, guidance: str, address: str) -> tuple[str, dict[str, Any]]:
-    """The page's text, and what the verifying model makes of it after a send."""
+async def _read_result(
+    session: Browser, client: Gateway, model: str, guidance: str, address: str, driver: Driver | None = None, selector: str = "",
+) -> tuple[str, dict[str, Any]]:
+    """The page's text, and what the verifying model makes of it after a send; on a vendor whose confirmation code knows
+    (drivers.py), what the page shows decides with no model."""
     text = tool_text(await session.call_tool("browser_read_text", {"selector": "body"}))
+    if driver is not None:
+        shown = await session.call_tool("browser_evaluate", {"expression": _SHOWN.format(selector=json.dumps(selector))}) if selector else None
+        form_shown = shown is None or getattr(shown, "isError", True) or tool_text(shown).strip() != "false"
+        if evidence := driver.confirmed(address, text, form_shown):
+            return text, {"outcome": "submitted", "evidence": f"{evidence} (read by code)"}
     return text, await patiently(lambda: structured(client, model, verify_system(guidance), f"The page's address: {address}\n\n{text}", "submit_outcome", VERIFY_SCHEMA))
+
+
+# Whether the send control is still on the page and shown: a confirmation's words beside the form still open are no proof.
+_SHOWN = "(() => {{ const el = document.querySelector({selector}); return !!(el && (el.offsetWidth || el.offsetHeight)); }})()"
 
 
 # The fields a browser's own validation holds back, with the label a person reads and the message it gives. A form that failed to
@@ -793,7 +806,9 @@ async def _invalid_fields(session: Browser) -> str:
     return "; ".join(field for field in fields if isinstance(field, str)) if isinstance(fields, list) else ""
 
 
-async def submit_and_verify(session: Browser, client: Gateway, model: str, selector: str, summary: str, guidance: str, shot: Path) -> Outcome:
+async def submit_and_verify(
+    session: Browser, client: Gateway, model: str, selector: str, summary: str, guidance: str, shot: Path, driver: Driver | None = None,
+) -> Outcome:
     at = datetime.now(UTC).isoformat(timespec="seconds")
     before = None
     with suppress(Exception):
@@ -816,7 +831,7 @@ async def submit_and_verify(session: Browser, client: Gateway, model: str, selec
         page = await _settled(session, before)
         address = str((page or {}).get("url", ""))
         try:
-            text, verdict = await _read_result(session, client, model, guidance, address)
+            text, verdict = await _read_result(session, client, model, guidance, address, driver, selector)
         except Exception as error:  # noqa: BLE001  It was clicked: a failure to read the result is not a failure to send.
             verdict = {"outcome": "unknown", "evidence": f"the page could not be read: {error}"}
             break
@@ -1096,6 +1111,7 @@ async def _run_on_page(
         again = await fill_form(session, tools, client, model, text, guidance, page_rules, pictures, typed_limit)
         return replace(again, steps=before.steps + again.steps, made_account=before.made_account or again.made_account)
 
+    driver = driver_for(quick[1]) if quick else None
     report = await _first_fill(session, tools, client, model, brief, traced, guidance, page_rules, pictures, typed_limit, quick)
     traced.note(f"== finish_form: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
     if report.status != "ready" or not report.submit_selector:
@@ -1110,7 +1126,7 @@ async def _run_on_page(
         proof = Proof("", url, "", "", "", screenshot)
         summary = f"Dry run ({DRY_RUN_ENV} is set): filled, send control {report.submit_selector} found, nothing sent.\n{report.summary}"
         return Outcome("blocked", summary, proof, made_account=report.made_account, reason=DRY_RUN, steps=report.steps)
-    sent = await submit_and_verify(session, client, model, report.submit_selector, report.summary, guidance, shot)
+    sent = await submit_and_verify(session, client, model, report.submit_selector, report.summary, guidance, shot, driver)
     if sent.invalid:
         # Nothing was sent, and the page says which fields it wants: the model gets one more turn on the form, then one more try.
         refusal = (
@@ -1129,7 +1145,7 @@ async def _run_on_page(
             report, stopped = await _approved(session, report, lambda change, now: refill(refusal + CHANGE_ASKED.format(change=change), now), gate, shot, traced)
             if stopped:
                 return stopped
-        sent = await submit_and_verify(session, client, model, report.submit_selector, report.summary, guidance, shot)
+        sent = await submit_and_verify(session, client, model, report.submit_selector, report.summary, guidance, shot, driver)
     return replace(sent, made_account=report.made_account, steps=report.steps, invalid="")
 
 
@@ -1142,9 +1158,10 @@ async def _first_fill(
     if quick is None:
         return await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
     cv_file, vendor, known = quick
+    driver = driver_for(vendor)
     clock = CLOCK.get() or _Clock()
     try:
-        filled = await quick_fill(session, client, model, brief, cv_file, typed_limit, known)
+        filled = await quick_fill(session, client, model, brief, cv_file, typed_limit, known, driver.extra if driver else "")
     except Exception as error:  # noqa: BLE001  The pass is a shortcut: when it fails, the agent fills the form as before.
         traced.note(f"== quick fill failed, the agent fills the form: {type(error).__name__}")
         filled = None
@@ -1163,7 +1180,14 @@ async def _first_fill(
         return Report("blocked", f"{filled.blocked}\n{filled.summary()}", blocked_by="missing_info", steps=1)
     # Where every field the form has is a plain one the pass reads, nothing left means the form is done; elsewhere (Ashby draws
     # its yes or no questions as two buttons) the agent looks once.
-    if not filled.left and vendor in SURE_VENDORS and (selector := await submit_control(session)):
+    if driver is not None and driver.unfilled and not filled.left:
+        # The vendor's own markup says which required questions show no answer: those go to the agent, named.
+        empty = await session.call_tool("browser_evaluate", {"expression": driver.unfilled})
+        with suppress(ValueError):
+            named = [] if getattr(empty, "isError", True) else json.loads(tool_text(empty) or "[]")
+            filled.left.extend(str(label) for label in named if label)
+    sure = vendor in SURE_VENDORS or (driver is not None and driver.sure)
+    if not filled.left and sure and (selector := await submit_control(session)):
         return Report("ready", filled.summary(), selector, steps=1)
     report = await fill_form(session, tools, client, model, brief + filled.handover(), guidance, page_rules, pictures, typed_limit)
     return replace(report, steps=report.steps + 1)

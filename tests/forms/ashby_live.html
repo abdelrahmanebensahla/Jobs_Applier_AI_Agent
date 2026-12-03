@@ -1,0 +1,86 @@
+<!doctype html><html><head><title>Product Support Specialist @ Acme</title></head><body>
+<!-- Ashby's markup as a live form showed it on 2026-12-03 (jobs.ashbyhq.com, read only, nothing sent), cut down to one field of each
+     kind, with scripts standing in for React: the yes or no buttons, the city box that looks its options up as one types, the
+     form's own check of required questions and the page it shows once sent. -->
+<div tabindex="0" role="tabpanel" id="form">
+  <div class="_autofillPane_1dcj3_450 ashby-application-form-autofill-uploader"><div role="presentation" class="ashby-application-form-autofill-input-root">
+    <input type="file" id="autofill-input"><p>Autofill from resume</p><p>Upload your resume here to autofill key application fields</p>
+    <button type="button" class="_ctaButton_xd2v0_94">Upload file</button></div></div>
+  <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry"><label class="_heading_f7cvd_52 _required_f7cvd_91 ashby-application-form-question-title" for="_systemfield_name">Name</label>
+    <div><input placeholder="Type here..." name="_systemfield_name" required id="_systemfield_name" type="text" class="ashby-application-form-input-text"></div></div>
+  <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry"><label class="_heading_f7cvd_52 _required_f7cvd_91 ashby-application-form-question-title" for="_systemfield_email">Email</label>
+    <div><input placeholder="hello@example.com..." name="_systemfield_email" required id="_systemfield_email" type="email" class="ashby-application-form-input-text"></div></div>
+  <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry"><label class="_heading_f7cvd_52 _required_f7cvd_91 ashby-application-form-question-title" for="_systemfield_resume">Resume</label>
+    <div role="presentation" class="ashby-application-form-input-file"><input type="file" tabindex="-1" id="_systemfield_resume" required>
+      <div class="ashby-application-form-input-file-dropzone"><button class="ashby-application-form-input-file-dropzone-upload"><span>Upload File</span></button><p>or drag and drop here</p></div></div></div>
+  <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry"><label class="_heading_f7cvd_52  ashby-application-form-question-title" for="linkedin-q">LinkedIn Profile</label>
+    <div><input placeholder="Type here..." name="linkedin-q" id="linkedin-q" type="text" class="ashby-application-form-input-text"></div></div>
+  <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry"><label class="_heading_f7cvd_52 _required_f7cvd_91 ashby-application-form-question-title" for="_systemfield_location">What country do you intend to work from?</label>
+    <div class="ashby-application-form-question-description"><p>Please list your city and country</p></div>
+    <div class="_inputContainer_d7ago_28"><input class="ashby-application-form-input-autocomplete" placeholder="Start typing..." aria-autocomplete="list" aria-expanded="false" aria-haspopup="listbox" role="combobox"><button class="_toggleButton_d7ago_32"></button></div></div>
+  <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry"><label class="_heading_f7cvd_52 _required_f7cvd_91 ashby-application-form-question-title" for="sponsor-q">Will you now or in the future require sponsorship for employment visa status to work in this location?</label>
+    <div class="_yesno_1jxsh_149 ashby-application-form-input-yesno"><button class="_option_1svni_32 ashby-application-form-input-yesno-option" aria-pressed="false" data-option="yes">Yes</button><button class="_option_1svni_32 ashby-application-form-input-yesno-option" aria-pressed="false" data-option="no">No</button><input type="checkbox" style="display:none" tabindex="-1" name="sponsor-q"></div></div>
+  <div class="_fieldEntry_1jxsh_28 ashby-application-form-field-entry"><label class="_heading_f7cvd_52 _required_f7cvd_91 ashby-application-form-question-title" for="cases-q">In your current or most recent role, how many cases do you solve on a daily or weekly basis?</label>
+    <div><input placeholder="Type here..." name="cases-q" required id="cases-q" type="text" class="ashby-application-form-input-text"></div></div>
+  <fieldset class="_fieldEntry_1jxsh_28 ashby-application-form-input-radio-group"><label class="_heading_f7cvd_52 _required_f7cvd_91 ashby-application-form-question-title" for="voice-q">Do your answers accurately reflect your individual perspective and experience?</label>
+    <div class="ashby-application-form-input-radio-group-option"><span><input type="radio" id="voice-q-labeled-radio-0" name="voice-q"></span><label for="voice-q-labeled-radio-0">Yes! My responses reflect my voice and experience.</label></div>
+    <div class="ashby-application-form-input-radio-group-option"><span><input type="radio" id="voice-q-labeled-radio-1" name="voice-q"></span><label for="voice-q-labeled-radio-1">No. My responses are what AI thinks is a good reply.</label></div></fieldset>
+  <fieldset class="_fieldEntry_1jxsh_28 ashby-application-form-input-checkbox-group"><label class="_heading_f7cvd_52  ashby-application-form-question-title" for="ethnicity-q">Which ethnicity(ies) do you identify with? Please select all that apply.</label>
+    <div class="ashby-application-form-input-checkbox-group-option"><span><input type="checkbox" id="eth-labeled-checkbox-0" name="Asian or Asian American"></span><label for="eth-labeled-checkbox-0">Asian or Asian American</label></div>
+    <div class="ashby-application-form-input-checkbox-group-option"><span><input type="checkbox" id="eth-labeled-checkbox-1" name="White"></span><label for="eth-labeled-checkbox-1">White</label></div>
+    <div class="ashby-application-form-input-checkbox-group-option"><span><input type="checkbox" id="eth-labeled-checkbox-2" name="I prefer not to answer"></span><label for="eth-labeled-checkbox-2">I prefer not to answer</label></div></fieldset>
+  <button class="_submitButton_1dcj3_413 ashby-application-form-submit-button">Submit Application</button>
+</div>
+<script>
+  const PLACES = ['Jersey City, New Jersey, United States', 'City of Industry, California, United States', 'Jersey Shore, Pennsylvania, United States'];
+  document.querySelectorAll('.ashby-application-form-input-yesno').forEach(box => box.querySelectorAll('button').forEach(button => {
+    button.addEventListener('click', event => {
+      event.preventDefault();
+      box.querySelectorAll('button').forEach(b => { b.setAttribute('aria-pressed', 'false'); b.classList.remove('_active_1svni_57'); });
+      button.setAttribute('aria-pressed', 'true');
+      button.classList.add('_active_1svni_57');
+    });
+  }));
+  // The city box: its options arrive 400 ms after typing, as from Ashby's lookup; a click on one picks it.
+  const city = document.querySelector('.ashby-application-form-input-autocomplete');
+  let menu = null, picked = '';
+  const close = () => { if (menu) { menu.remove(); menu = null; city.setAttribute('aria-expanded', 'false'); } };
+  city.addEventListener('input', () => {
+    picked = '';
+    const typed = city.value.split(',')[0].trim().toLowerCase();
+    setTimeout(() => {
+      close();
+      if (!typed) return;
+      menu = document.createElement('div');
+      menu.setAttribute('role', 'listbox');
+      PLACES.filter(p => p.toLowerCase().includes(typed.split(' ')[0])).forEach((p, i) => {
+        const option = document.createElement('div');
+        option.setAttribute('role', 'option');
+        option.id = ':r' + i + ':';
+        option.textContent = p;
+        option.addEventListener('mousedown', () => { picked = p; city.value = p; close(); });
+        menu.appendChild(option);
+      });
+      document.body.appendChild(menu);
+      city.setAttribute('aria-expanded', 'true');
+    }, 400);
+  });
+  document.querySelector('.ashby-application-form-input-file-dropzone-upload').addEventListener('click', event => event.preventDefault());
+  // Sending: every required question must show an answer, as Ashby checks; then the form gives way to its confirmation.
+  document.querySelector('.ashby-application-form-submit-button').addEventListener('click', () => {
+    const missing = [];
+    if (!document.querySelector('#_systemfield_name').value) missing.push('Name');
+    if (!document.querySelector('#_systemfield_email').value) missing.push('Email');
+    if (!document.querySelector('#_systemfield_resume').files.length) missing.push('Resume');
+    if (!picked) missing.push('Location');
+    if (!document.querySelector('.ashby-application-form-input-yesno [aria-pressed=true]')) missing.push('Sponsorship');
+    if (!document.querySelector('#cases-q').value) missing.push('Cases');
+    if (!document.querySelector('input[name=voice-q]:checked')) missing.push('Voice');
+    document.body.dataset.missing = missing.join(',');
+    if (missing.length) return;
+    document.body.dataset.sent = '1';
+    document.body.dataset.autofill = String(document.querySelector('#autofill-input').files.length);
+    document.querySelector('#form').outerHTML = '<div class="ashby-application-form-success-container"><h2>Application submitted</h2><p>Your application was successfully submitted. We\'ll contact you if there are next steps.</p></div>';
+  });
+</script>
+</body></html>
