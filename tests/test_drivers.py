@@ -260,20 +260,38 @@ def test_a_smartrecruiters_form_is_filled_step_by_step_and_the_agent_only_sees_t
 
     model = Model(
         [tool_call("browser_type", "c1", selector="spl-input#question_9f1 >> input", text="Yes")],
-        [tool_call("finish_form", "c2", status="ready", summary="done", submit_selector="[data-test=footer-submit] >> button", blocked_by="", made_account=False)],
+        [
+            tool_call(
+                "finish_form", "c2", status="ready", summary="done", submit_selector="[data-test=footer-submit] >> button", blocked_by="", made_account=False
+            )
+        ],
     )
 
     async def work(browser: Chromium, page: Any) -> Any:
-        job = Job("s", "Acme", "Support Engineer", "NYC", "https://jobs.smartrecruiters.com/Acme/1", "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/1", "")
+        job = Job(
+            "s",
+            "Acme",
+            "Support Engineer",
+            "NYC",
+            "https://jobs.smartrecruiters.com/Acme/1",
+            "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/1",
+            "",
+        )
         outcome = await run_on_page(browser, [], model, "m", job, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
         return outcome, await page.evaluate("({step1: JSON.parse(document.body.dataset.step1 || '{}'), sent: document.body.dataset.sent || ''})")
 
     outcome, state = asyncio.run(on_form("smartrecruiters_live", work))
     assert state["step1"] == {
-        "first": "Ada", "email": "ada@example.org", "confirm": "ada@example.org", "phone": "201 555 0142",
-        "linkedin": "linkedin.com/in/ada-rossi", "resume": 1, "autofill": 0, "missing": [],
+        "first": "Ada",
+        "email": "ada@example.org",
+        "confirm": "ada@example.org",
+        "phone": "201 555 0142",
+        "linkedin": "linkedin.com/in/ada-rossi",
+        "resume": 1,
+        "autofill": 0,
+        "missing": [],
     }
-    assert state["sent"] == "1"
+    assert state["sent"] == "1" and outcome.status in ("submitted", "unconfirmed")
     # The first step by rule and code, "Next" clicked by code; the agent took two turns on the last step, told what was done.
     handed = next(request for request in model.requests if request.get("tools"))["messages"][1]["content"]
     assert "- First name: Ada" in handed and "Do you have a valid driver" in handed.split("Still to do:", 1)[1]
@@ -288,10 +306,18 @@ def test_a_step_that_does_not_move_goes_to_the_agent_without_clicking_again(cv_f
     async def work(browser: Chromium, page: Any) -> Any:
         # The page refuses to move on, as SmartRecruiters does when it wants a work experience entry.
         await page.evaluate("(b => b.replaceWith(b.cloneNode(true)))(document.querySelector('[data-test=footer-next]'))")
-        job = Job("s", "Acme", "Support Engineer", "NYC", "https://jobs.smartrecruiters.com/Acme/1", "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/1", "")
+        job = Job(
+            "s",
+            "Acme",
+            "Support Engineer",
+            "NYC",
+            "https://jobs.smartrecruiters.com/Acme/1",
+            "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/1",
+            "",
+        )
         await run_on_page(browser, [], model, "m", job, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
         return [arguments.get("selector") for name, arguments in browser.calls if name == "browser_click"]
 
     clicks = asyncio.run(on_form("smartrecruiters_live", work))
-    assert clicks.count("spl-button[data-test=\"footer-next\"] >> button") == 1
+    assert clicks.count('spl-button[data-test="footer-next"] >> button') == 1
     assert model.agent_turns() == 1
