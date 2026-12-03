@@ -27,6 +27,7 @@ from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
 from aihawk.render import render_pdf, template_text
 from aihawk.scoring import NOT_JUDGED, NotAnswering, basis, estimated_cost, fits, question, score
+from aihawk.signin import PROFILE_SKIPPED, Account, mailbox_reader
 from aihawk.store import SUBMITTED, Fit, Store, Stored, Variant, safe_name, write_applied
 from aihawk.tailor import base_resume, tailor
 from aihawk.telemetry import Telemetry, vendor_of
@@ -470,7 +471,7 @@ class Session:
             outcome = await apply_to_job(
                 self.client, self.config.model, job, cv, answers, cv_file, self.config.data_dir, self.config.window_profile(window), guidance, account,
                 sees_pictures(self.config.model, self.config.vision), self.config.max_typed_chars, self.config.typing_wpm, self.config.short_typing_wpm,
-                review, self.config.review_wait)
+                review, self.config.review_wait, self._account(answers, account, provider))
         except Exception as error:
             # One job's failure is reported and recorded; the next job still runs.
             if refused(error):
@@ -481,6 +482,14 @@ class Session:
             NOTE.reset(told)
         used = await self._record(item, host, outcome, mark)
         return self._ended(item, host, outcome, used, started, plugin, log)
+
+    def _account(self, answers: str, known: tuple[str, str] | None, provider: str) -> Account:
+        """What code needs to sign in to a site's account or make it (signin.py): the email and account password from the
+        answers, whether the site has one already, and a reader for a code it mails, in the mailbox's own browser."""
+        email = self.store.answers().get("email", "")
+        password = next((line.split(":", 1)[1].strip() for line in answers.splitlines() if line.startswith("account_password:")), "")
+        reader = mailbox_reader(self.config.browser_profile, self.config.workspace / "browser-mail", self.config.data_dir / "browser", provider)
+        return Account(email, password, known is not None, reader)
 
     async def _is_closed(self, listed: str, form: str) -> bool:
         """Whether the posting is clearly closed, by the address it was listed at and by the form's when that is on another
@@ -532,7 +541,6 @@ PER_VENDOR = 2
 # About what one browser window takes in memory, in MB: a batch opens fewer windows when the computer has less free.
 WINDOW_MB = 700
 # What a window's copy of the profile leaves out: the lock of the browser that holds the original, and caches it rebuilds.
-PROFILE_SKIPPED = ("parent.lock", "lock", ".parentlock", "cache2", "startupCache", "crashes", "minidumps")
 
 
 def room_for(item: Stored, running: list[Stored]) -> bool:

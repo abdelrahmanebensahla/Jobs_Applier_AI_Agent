@@ -9,7 +9,7 @@ A trace of one evening's batch showed where the browser's time went to waste:
 - A posting gone from such a board answered 404, which the browser read after 90 seconds.
 - A site that wants its own account before its form (Workday, Oracle's, Y Combinator's Work at a Startup, Wellfound, LinkedIn,
   Indeed) took up to 189 model turns and 8 million tokens in sign-in pages and redirects. Those are left for the person by
-  default (walled_sites: needs_you), with the link to open.
+  default (walled_sites), with the link to open; Workday is tried, its sign-in done by code (signin.py).
 
 Only a clear answer changes anything. A timeout, an error or any other answer leaves the posting as it was, and the browser is
 tried as before.
@@ -18,6 +18,7 @@ tried as before.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -32,16 +33,16 @@ NO_FORM = "no_form"
 # The sites that want their own sign-in before a form, by the end of the host, with a part of the path when only some of the
 # host's pages do, and the name a person knows the site by.
 WALLED = (
-    ("myworkdayjobs.com", "", "Workday"),
-    ("myworkdaysite.com", "", "Workday"),
-    ("oraclecloud.com", "/hcmui/", "Oracle"),
-    ("workatastartup.com", "", "Work at a Startup"),
-    ("account.ycombinator.com", "", "Y Combinator"),
-    ("ycombinator.com", "/companies/", "Y Combinator"),
-    ("wellfound.com", "", "Wellfound"),
-    ("angel.co", "", "Wellfound"),
-    ("linkedin.com", "", "LinkedIn"),
-    ("indeed.com", "", "Indeed"),
+    ("myworkdayjobs.com", "", "Workday", "workday"),
+    ("myworkdaysite.com", "", "Workday", "workday"),
+    ("oraclecloud.com", "/hcmui/", "Oracle", "oracle"),
+    ("workatastartup.com", "", "Work at a Startup", "ycombinator"),
+    ("account.ycombinator.com", "", "Y Combinator", "ycombinator"),
+    ("ycombinator.com", "/companies/", "Y Combinator", "ycombinator"),
+    ("wellfound.com", "", "Wellfound", "wellfound"),
+    ("angel.co", "", "Wellfound", "wellfound"),
+    ("linkedin.com", "", "LinkedIn", "linkedin"),
+    ("indeed.com", "", "Indeed", "indeed"),
 )
 # Boards that list other companies' jobs, whose posting answers 404 or 410 once it is gone.
 BOARDS = ("builtin.com", "welcometothejungle.com")
@@ -68,10 +69,25 @@ def _on(host: str, domain: str) -> bool:
     return host == domain or host.endswith("." + domain)
 
 
+def _walled_site(url: str) -> tuple[str, str]:
+    host, path = _host(url), urlsplit(url).path.lower()
+    return next(((name, key) for domain, part, name, key in WALLED if _on(host, domain) and part in path), ("", ""))
+
+
 def walled(url: str) -> str:
     """The name of the site, when its form wants an account of its own first; empty for any other."""
-    host, path = _host(url), urlsplit(url).path.lower()
-    return next((name for domain, part, name in WALLED if _on(host, domain) and part in path), "")
+    return _walled_site(url)[0]
+
+
+def left_for_you(url: str, walled_sites: str | Mapping[str, str]) -> bool:
+    """Whether the form at `url` wants its own sign-in and walled_sites leaves that site for the person: a single setting for
+    every site, or one by the site's name, "*" standing for every site not named."""
+    _, key = _walled_site(url)
+    if not key:
+        return False
+    if isinstance(walled_sites, str):
+        return walled_sites == NEEDS_YOU
+    return walled_sites.get(key, walled_sites.get("*", NEEDS_YOU)) == NEEDS_YOU
 
 
 def needs_you(url: str) -> Route:
@@ -114,10 +130,10 @@ async def _resolve(client: httpx.AsyncClient, url: str) -> Route:
     return Route(url)
 
 
-async def route(url: str, walled_sites: str = NEEDS_YOU, client: httpx.AsyncClient | None = None) -> Route:
+async def route(url: str, walled_sites: str | Mapping[str, str] = NEEDS_YOU, client: httpx.AsyncClient | None = None) -> Route:
     """Where the posting at `url` is to be applied to, or why it is not to be opened. Never raises: anything unclear is the
     posting as it was."""
-    if walled_sites == NEEDS_YOU and walled(url):
+    if left_for_you(url, walled_sites):
         return needs_you(url)
     if not any(_on(_host(url), board) for board in BOARDS):
         return Route(url)
@@ -130,6 +146,6 @@ async def route(url: str, walled_sites: str = NEEDS_YOU, client: httpx.AsyncClie
                 found = await asyncio.wait_for(_resolve(own, url), TIMEOUT * 2)
     except Exception:  # noqa: BLE001  A check that fails is not an answer: the posting is tried as before.
         return Route(url)
-    if not found.stop and walled_sites == NEEDS_YOU and walled(found.url):
+    if not found.stop and left_for_you(found.url, walled_sites):
         return needs_you(found.url)
     return found

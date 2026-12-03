@@ -183,7 +183,7 @@ def test_with_auto_approve_on_the_application_gets_no_review_wait(home: Path, mo
     seen: list[int] = []
 
     async def apply_to_job(*args: Any) -> Any:
-        seen.append(args[-1])
+        seen.append(args[-2])
         raise RuntimeError("stop here")
 
     monkeypatch.setattr(session_module, "apply_to_job", apply_to_job)

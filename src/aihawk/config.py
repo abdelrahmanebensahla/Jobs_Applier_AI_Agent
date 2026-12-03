@@ -42,6 +42,11 @@ DEFAULT_MAX_FORM_TOKENS = 1_500_000
 # What is done with a site that wants its own sign-in before its form (Workday, Oracle, Y Combinator's Work at a Startup,
 # Wellfound, LinkedIn, Indeed): left for the person (needs_you), or tried like any other (try).
 WALLED_SITES = ("needs_you", "try")
+# Those sites by the name walled_sites gives them, and "*" for every one not named.
+WALLED_NAMES = ("workday", "oracle", "ycombinator", "wellfound", "linkedin", "indeed")
+ANY_WALLED = "*"
+# Workday is tried: its account is made and signed in to by code, with no model turn (signin.py). The rest wait for the person.
+DEFAULT_WALLED = {ANY_WALLED: "needs_you", "workday": "try"}
 MAX_BROWSERS = 8
 MAX_REVIEW_MINUTES = 240
 
@@ -166,8 +171,9 @@ class Config:
     # The most one form may take of the model: turns, and tokens sent in all.
     max_form_turns: int = DEFAULT_MAX_FORM_TURNS
     max_form_tokens: int = DEFAULT_MAX_FORM_TOKENS
-    # A site that wants its own sign-in before its form: needs_you (not opened, listed for the person) or try.
-    walled_sites: str = "needs_you"
+    # A site that wants its own sign-in before its form, by its name in WALLED_NAMES ("*" for the others): needs_you (not
+    # opened, listed for the person) or try.
+    walled_sites: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_WALLED))
 
     @property
     def review_wait(self) -> int:
@@ -336,10 +342,24 @@ def _whole(value: object, name: str, low: int, high: int) -> int:
     return value
 
 
-def _walled(value: object) -> str:
-    if value not in WALLED_SITES:
-        raise ConfigError(f"walled_sites must be one of {', '.join(WALLED_SITES)}, not {value!r}")
-    return str(value)
+def _walled(value: object) -> dict[str, str]:
+    """walled_sites: one of WALLED_SITES for every site, or a mapping of site names to one, over the default for the rest."""
+    if value is None:
+        return dict(DEFAULT_WALLED)
+    if isinstance(value, str):
+        if value not in WALLED_SITES:
+            raise ConfigError(f"walled_sites must be one of {', '.join(WALLED_SITES)}, or a site name for each, not {value!r}")
+        return {ANY_WALLED: value}
+    if not isinstance(value, dict):
+        raise ConfigError(f"walled_sites must be one of {', '.join(WALLED_SITES)}, or a site name for each, not {value!r}")
+    chosen = dict(DEFAULT_WALLED)
+    for name, what in value.items():
+        if name not in (*WALLED_NAMES, ANY_WALLED):
+            raise ConfigError(f"walled_sites names a site it does not know: {name!r}. The sites are {', '.join(WALLED_NAMES)}, and * for all")
+        if what not in WALLED_SITES:
+            raise ConfigError(f"walled_sites.{name} must be one of {', '.join(WALLED_SITES)}, not {what!r}")
+        chosen[str(name)] = str(what)
+    return chosen
 
 
 def _vision(value: object) -> bool | None:
@@ -489,7 +509,7 @@ def load_config(workspace: Path) -> Config:
         short_typing_wpm=_wpm(raw.get("short_typing_wpm", DEFAULT_SHORT_TYPING_WPM), "short_typing_wpm", MAX_SHORT_TYPING_WPM, "typing_wpm"),
         max_form_turns=_whole(raw.get("max_form_turns", DEFAULT_MAX_FORM_TURNS), "max_form_turns", 5, 500),
         max_form_tokens=_whole(raw.get("max_form_tokens", DEFAULT_MAX_FORM_TOKENS), "max_form_tokens", 20_000, 20_000_000),
-        walled_sites=_walled(raw.get("walled_sites", "needs_you")),
+        walled_sites=_walled(raw.get("walled_sites")),
         max_browsers=_browsers(raw.get("max_browsers", DEFAULT_MAX_BROWSERS)),
         review_minutes=_review(raw.get("review_minutes", DEFAULT_REVIEW_MINUTES)),
         auto_approve=_flag(raw.get("auto_approve", False), "auto_approve"),
