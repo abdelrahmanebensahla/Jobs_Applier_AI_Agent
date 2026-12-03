@@ -171,9 +171,11 @@ class SendBatch(ModalScreen[bool]):
 
     BINDINGS: ClassVar = [Binding("enter", "answer(True)", "Send"), Binding("escape", "answer(False)", "Cancel")]
 
-    def __init__(self, items: list[Stored]) -> None:
+    def __init__(self, items: list[Stored], auto: bool = False) -> None:
         super().__init__()
         self.items = items
+        # Whether auto-approve is on: then this is the last question, and it says so.
+        self.auto = auto
 
     def compose(self) -> ComposeResult:
         count = len(self.items)
@@ -181,7 +183,12 @@ class SendBatch(ModalScreen[bool]):
         with Vertical(id="dialog"):
             yield Static(f"Send {count} application{'' if count == 1 else 's'} now?", id="question", markup=False)
             yield Static(
-                "AIHawk fills each company's form in the browser with your resume and your answers (e shows them), then shows you what it filled in, and nothing is sent until you say so. A few minutes each.",
+                (
+                    "AIHawk fills each company's form in the browser with your resume and your answers (e shows them) and sends it without "
+                    "showing it to you first: auto-approve is on (e turns it off). A form it cannot finish stops unsent. A few minutes each."
+                    if self.auto
+                    else "AIHawk fills each company's form in the browser with your resume and your answers (e shows them), then shows you what it filled in, and nothing is sent until you say so. A few minutes each."
+                ),
                 classes="hint", markup=False,
             )
             with VerticalScroll(id="summary"):

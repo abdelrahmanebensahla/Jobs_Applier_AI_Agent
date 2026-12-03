@@ -20,7 +20,7 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Input, Static
 
 from aihawk import errors
-from aihawk.apply import MAILBOXES, Outcome, Review, Verdict, mail_provider, why_not_sent
+from aihawk.apply import MAILBOXES, Outcome, Review, Verdict, mail_provider, site_of, why_not_sent
 from aihawk.config import ConfigError, key_page, key_variable, provider_name
 from aihawk.database import DatabaseError
 from aihawk.library import LibraryError, Stopped
@@ -47,6 +47,7 @@ from aihawk.screens import (
 )
 from aihawk.session import Session
 from aihawk.store import OWN_ANSWERS, SENT_MARKS, SENT_WORDS, SUBMITTED, Stored
+from aihawk.telemetry import vendor_of
 from aihawk.usage import report as usage_report
 
 SEARCH_SETTINGS = {"places", "exclude", "max_age_days"}
@@ -63,6 +64,17 @@ SETTING_QUESTIONS = {
     "exclude": ("Leave out (words in job titles, separated by commas)", None),
     "max_age_days": ("Posted within (days)", whole_days),
 }
+# The names a site filter shows, where a vendor's own spelling is not its key with a capital.
+SITE_NAMES = {
+    "other": "Company sites", "smartrecruiters": "SmartRecruiters", "bamboohr": "BambooHR", "icims": "iCIMS", "jazzhr": "JazzHR",
+    "successfactors": "SuccessFactors", "ukg": "UKG", "adp": "ADP",
+}
+ALL_SITES = "*all"
+AUTO_APPROVE_QUESTION = "Send every filled form without showing it to you first?"
+AUTO_APPROVE_HINT = (
+    "Forms are still filled from your resume and your answers only. A form AIHawk cannot finish, such as one asking for something "
+    "your answers do not give or a visa question they do not settle, still stops unsent. Enter turns it on · Esc keeps the review"
+)
 # Jobs on a page: all scored, sorted once, and never moved while the person reads them.
 PAGE = 50
 # Scored jobs kept in reserve beyond the pages made, a round of them: the next pages are there when the person turns.
@@ -188,6 +200,11 @@ class AIHawk(App[None]):
         Binding("r", "give_resume", "Resume"),
         Binding("r", "new_resume", show=False),
         Binding("q", "quit", "Quit"),
+        # F5 or Ctrl+R looks for jobs posted since the list was made; f shows the jobs of one application site.
+        # After Quit: on a screen of 80 columns the footer has no room for them, and Quit must stay in sight.
+        Binding("f5", "refresh_listings", "Refresh"),
+        Binding("ctrl+r", "refresh_listings", show=False),
+        Binding("f", "filter_site", "Site"),
         # Textual's own Ctrl+C only says "press ctrl+q", and an input under it copies: at any prompt Ctrl+C now leaves.
         Binding("ctrl+c", "leave", show=False, priority=True),
     ]
@@ -242,6 +259,11 @@ class AIHawk(App[None]):
         self.with_location = True
         # The room each of Company, Role and Location has, for the ellipsis where a word is cut.
         self.word_widths: list[int] = [20, 40, 20]
+        # The application site the list is narrowed to (a vendor, "other" for a company's own site), or None for every site;
+        # the scored jobs on it, best first, as they were when it was chosen; and the page of them shown.
+        self.site: str | None = None
+        self.view: list[str] = []
+        self.view_page = 0
 
     def compose(self) -> ComposeResult:
         # What is being looked for, and on the right, out of the way, how many jobs the list holds: nothing else about
@@ -294,7 +316,7 @@ class AIHawk(App[None]):
             return self.session.needs_resume()
         if action == "add_key":
             return self.waiting_for_key
-        if action in ("toggle", "details", "apply"):
+        if action in ("toggle", "details", "apply", "refresh_listings", "filter_site"):
             return not self.session.needs_resume() and not self.waiting_for_key
         return True
 
@@ -357,7 +379,7 @@ class AIHawk(App[None]):
         current = current or self.current_id()
         items = self.session.store.all()
         by_id = {item.job.id: item for item in items}
-        page = [by_id[job_id] for job_id in self.pages[self.page] if job_id in by_id] if self.pages else []
+        page = [by_id[job_id] for job_id in self.shown_ids() if job_id in by_id]
         table.clear()
         for item in page:
             table.add_row(*self.row(item), key=item.job.id)
@@ -376,7 +398,18 @@ class AIHawk(App[None]):
         total = self.session.database_jobs
         found = f"{total:,} job" + ("" if total == 1 else "s") if total else ""
         chosen = f"{len(self.selected)} selected" if self.selected else ""
+        if self.site is not None:
+            pages = max(1, math.ceil(len(self.view) / PAGE))
+            where = f"{site_name(self.site)}: page {self.view_page + 1} of {pages}"
+            self.query_one("#count", Static).update(" · ".join(part for part in (where, chosen) if part))
+            return
         self.query_one("#count", Static).update(" · ".join(part for part in (f"Page {self.page + 1}" if self.pages else "", found, chosen) if part))
+
+    def shown_ids(self) -> list[str]:
+        """The ids on the page shown: a page of the site's jobs while the list is narrowed to one, else the page as it was made."""
+        if self.site is not None:
+            return self.view[self.view_page * PAGE : (self.view_page + 1) * PAGE]
+        return self.pages[self.page] if self.pages else []
 
     def current_id(self) -> str | None:
         table = self.query_one(DataTable)
@@ -776,7 +809,8 @@ class AIHawk(App[None]):
         rank = {job_id: number for number, job_id in enumerate(ranked)}
         shown = self.pages[0] if self.pages else []
         table = self.query_one(DataTable)
-        row = table.cursor_row if table.row_count else 0
+        # While the list is narrowed to a site, the cursor is on that site's page, not on this one.
+        row = table.cursor_row if table.row_count and self.site is None else 0
         held = [job_id for job_id in shown[: row + 1] if job_id in rank] if row > 0 else []
         chosen = [job_id for job_id in self.selected if job_id in rank and job_id not in held]
         taken = {*held, *chosen}
@@ -808,6 +842,16 @@ class AIHawk(App[None]):
     def turn(self, step: int) -> None:
         """To the page before or after, on its first row. A page not ready yet opens once it is; the line below says how
         far it is."""
+        if self.site is not None:
+            # The site's jobs are all scored already: its pages are there, and turning them asks the model for nothing.
+            target = self.view_page + step
+            if 0 <= target < math.ceil(len(self.view) / PAGE):
+                self.view_page = target
+                self.refresh_jobs()
+                self.query_one(DataTable).move_cursor(row=0)
+            elif target > 0:
+                self.say(f"No more {site_name(self.site)} jobs. Press f for every site.", again=True)
+            return
         target = self.page + step
         if target < 0:
             return
@@ -923,6 +967,86 @@ class AIHawk(App[None]):
     def action_usage(self) -> None:
         self.push_screen(UsageView(usage_report(self.session.store)))
 
+    def site_jobs(self, site: str) -> list[str]:
+        """The scored jobs whose form is on `site`, the best first. Read from the links the store has: no model is asked."""
+        return [item.job.id for item in self.session.store.all() if item.score is not None and site_key(item) == site]
+
+    def action_filter_site(self) -> None:
+        self.choose_site()
+
+    @work(exclusive=True, group="site")
+    async def choose_site(self) -> None:
+        """The list narrowed to one application site, picked from the sites of the scored jobs with how many each has; the
+        first answer shows every site again."""
+        counts: dict[str, int] = {}
+        scored = [item for item in self.session.store.all() if item.score is not None]
+        for item in scored:
+            counts[site_key(item)] = counts.get(site_key(item), 0) + 1
+        if not counts:
+            self.say("No scored jobs yet to narrow down.")
+            return
+        ranked = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0] == "other", pair[0]))
+        options = [(ALL_SITES, f"Every site ({len(scored):,})"), *((site, f"{site_name(site)} ({count:,})") for site, count in ranked)]
+        now = f"Showing {site_name(self.site)} only." if self.site is not None else "Showing every site."
+        choice = await self.push_screen_wait(Choice("Which application site?", now, options, "Enter shows it · Esc keeps the list as it is"))
+        if choice is None:
+            return
+        self.show_site(None if choice == ALL_SITES else choice)
+
+    def show_site(self, site: str | None) -> None:
+        """The list narrowed to `site`, on its first page, or every site again, on the page that was shown."""
+        self.site = site
+        self.view = self.site_jobs(site) if site is not None else []
+        self.view_page = 0
+        self.refresh_jobs()
+        self.query_one(DataTable).move_cursor(row=0)
+        if site is None:
+            self.say("Showing every site.", again=True)
+        else:
+            count = len(self.view)
+            self.say(f"Showing {count:,} {site_name(site)} job{'' if count == 1 else 's'}. Press f for every site.", again=True)
+
+    def action_refresh_listings(self) -> None:
+        if self.applying():
+            self.say(SENDING)
+            return
+        if any(worker.group == "refresh" and not worker.is_finished for worker in self.workers):
+            self.say("Already looking for new jobs.")
+            return
+        if not self.session.library.complete():
+            self.say("The jobs are still coming: new ones show up as they arrive.")
+            return
+        self.refresh_listings()
+
+    @work(exclusive=True, group="refresh")
+    async def refresh_listings(self) -> None:
+        """The job database brought to its newest build (only what changed since the last time is downloaded), searched again,
+        and the new jobs scored; then the pages are made again, so each new job stands where its score puts it."""
+        session = self.session
+        self.say("Looking for new jobs…", again=True)
+        before = {item.job.id for item in session.store.all()}
+        try:
+            await session.sync(self.chunks_came, lambda: None, self.bytes_came)
+            await session.find()
+            await self.score()
+        except Stopped:
+            return
+        except (LibraryError, DatabaseError) as error:
+            self.say(str(error))
+            return
+        except Exception as error:  # noqa: BLE001  Said on the screen, as in start.
+            self.failed(error, step="press F5 to try again.")
+            return
+        new = len({item.job.id for item in session.store.all()} - before)
+        self.pages, self.page, self.wanted = [], 0, None
+        self.make_pages()
+        if self.site is not None:
+            self.view, self.view_page = self.site_jobs(self.site), 0
+        self.refresh_jobs()
+        self.query_one(DataTable).move_cursor(row=0)
+        self.say(f"{new:,} new job{'' if new == 1 else 's'} found." if new else "No new jobs since the last look.", replace=True)
+        self.show_heading()
+
     def setting_rows(self) -> list[tuple[str, str, str]]:
         # What to look for is not here: the titles and their graph come from the resume. A new resume changes them.
         config = self.session.config
@@ -930,6 +1054,7 @@ class AIHawk(App[None]):
             ("places", "Where", ", ".join(config.filters.locations)),
             ("exclude", "Leave out", ", ".join(config.filters.exclude)),
             ("max_age_days", "Posted within (days)", str(config.max_age_days)),
+            ("auto_approve", "Auto-approve forms", "on: filled forms are sent without review" if config.auto_approve else "off: you review each form"),
             ("resume", "Resume", (self.session.resume_name() or "loaded") if config.cv.is_file() else "none yet"),
             ("answers", "Your answers", str(len(self.own_answers()))),
             ("mail", "Your mail", self.mail_words()),
@@ -966,6 +1091,8 @@ class AIHawk(App[None]):
                 await self.change_answers()
             elif choice == "key":
                 await self.change_key()
+            elif choice == "auto_approve":
+                await self.toggle_auto_approve()
             else:
                 now = next(now for key, _, now in self.setting_rows() if key == choice)
                 question, check = SETTING_QUESTIONS[choice]
@@ -984,6 +1111,14 @@ class AIHawk(App[None]):
         elif self.restart:
             self.restart = False
             self.start()
+
+    async def toggle_auto_approve(self) -> None:
+        """Auto-approve turned off at once, and on after one question that says what it means."""
+        turning_on = not self.session.config.auto_approve
+        if turning_on and not await self.push_screen_wait(Confirm(AUTO_APPROVE_QUESTION, AUTO_APPROVE_HINT)):
+            return
+        self.session.change_setting("auto_approve", "on" if turning_on else "off")
+        self.say("Auto-approve is on: every filled form is sent without review." if turning_on else "Auto-approve is off: you review each filled form.")
 
     def mail_words(self) -> str:
         email, provider = self.session.mail()
@@ -1149,7 +1284,7 @@ class AIHawk(App[None]):
         if not ready:
             return
         await self.ask_work_rights()
-        if not await self.push_screen_wait(SendBatch(ready)):
+        if not await self.push_screen_wait(SendBatch(ready, auto=self.session.config.auto_approve)):
             self.say("Nothing was sent.")
             return
         results = await self.send(ready)
@@ -1299,3 +1434,12 @@ class AIHawk(App[None]):
             self.say(f"{item.job.company}: {item.job.title}: already sent, skipped.")
             return False
         return True
+
+
+def site_key(item: Stored) -> str:
+    """The application site a job's form is on: its vendor (greenhouse, lever, workday…), or "other" for a company's own."""
+    return vendor_of(site_of(item.job.apply_url or item.job.url))
+
+
+def site_name(site: str) -> str:
+    return SITE_NAMES.get(site, site.replace("_", " ").title())

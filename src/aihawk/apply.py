@@ -626,8 +626,8 @@ class Limits:
     """The most a form may take before it is ended unsent: model turns, and tokens sent to the model in all. A form that needs
     more (an Oracle form took 189 turns and 8.4 million tokens) is one for the person."""
 
-    turns: int = 25
-    tokens: int = 300_000
+    turns: int = 60
+    tokens: int = 1_500_000
 
 
 LIMITS: ContextVar[Limits | None] = ContextVar("aihawk_form_limits", default=None)
