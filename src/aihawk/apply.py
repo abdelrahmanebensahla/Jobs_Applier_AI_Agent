@@ -36,6 +36,7 @@ from aihawk.config import DRY_RUN_ENV, dry_run
 from aihawk.database import Job
 from aihawk.form_tools import form_tools
 from aihawk.form_tools import page_rules as form_page_rules
+from aihawk.known import MEMORY, Known, answers_from
 from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
 from aihawk.quickfill import QUICK_VENDORS, SURE_VENDORS, quick_fill, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
@@ -1035,7 +1036,8 @@ async def run_on_page(
     try:
         gate = (reviewer, review_minutes, job) if reviewer and review_minutes else None
         vendor = vendor_of(site_of(job.apply_url))
-        quick = (cv_file, vendor) if vendor in QUICK_VENDORS else None
+        known = Known(answers_from(answers), cv_text, job.company, job.title, job.id, MEMORY.get())
+        quick = (cv_file, vendor, known) if vendor in QUICK_VENDORS else None
         way_in = await _way_in(session, vendor, sign_in, traced)
         if way_in.reason:
             return Outcome("blocked", way_in.summary, made_account=way_in.made_account, reason=way_in.reason, steps=way_in.steps)
@@ -1119,25 +1121,30 @@ async def _run_on_page(
 
 async def _first_fill(
     session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, traced: _Traced, guidance: str,
-    page_rules: str, pictures: bool, typed_limit: int, quick: tuple[Path, str] | None,
+    page_rules: str, pictures: bool, typed_limit: int, quick: tuple[Path, str, Known | None] | None,
 ) -> Report:
     """The form filled once: in one pass on a vendor's plain form (quickfill.py, `quick` being the CV to upload and the
     vendor), the agent finishing what that left; by the agent alone on any other, or when the pass finds no form or fails."""
     if quick is None:
         return await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
-    cv_file, vendor = quick
+    cv_file, vendor, known = quick
     clock = CLOCK.get() or _Clock()
     try:
-        filled = await quick_fill(session, client, model, brief, cv_file, typed_limit)
+        filled = await quick_fill(session, client, model, brief, cv_file, typed_limit, known)
     except Exception as error:  # noqa: BLE001  The pass is a shortcut: when it fails, the agent fills the form as before.
         traced.note(f"== quick fill failed, the agent fills the form: {type(error).__name__}")
         filled = None
     if filled is None:
         return await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
-    taken = [sum(pair) for pair in zip(*(filled.usage or {}).values(), strict=False)] or [0, 0]
-    clock.model(filled.seconds, SimpleNamespace(prompt_tokens=taken[0], completion_tokens=taken[1]), len(filled.done))
+    if filled.asked_model:
+        taken = [sum(pair) for pair in zip(*(filled.usage or {}).values(), strict=False)] or [0, 0]
+        clock.model(filled.seconds, SimpleNamespace(prompt_tokens=taken[0], completion_tokens=taken[1]), len(filled.done))
     clock.typed_chars += filled.typed
-    traced.note(f"== quick fill: {len(filled.done)} fields filled in one call ({filled.seconds:.1f}s), {len(filled.left)} left")
+    how = "in one call" if filled.asked_model else "with no model call"
+    traced.note(
+        f"== quick fill: {len(filled.done)} fields filled {how} ({filled.by_rule} by rule, {filled.recalled} from earlier answers, "
+        f"{filled.seconds:.1f}s), {len(filled.left)} left"
+    )
     if filled.blocked:
         return Report("blocked", f"{filled.blocked}\n{filled.summary()}", blocked_by="missing_info", steps=1)
     # Where every field the form has is a plain one the pass reads, nothing left means the form is done; elsewhere (Ashby draws
@@ -1176,6 +1183,9 @@ async def _approved(
             return report, None
         if verdict and verdict.action == "change" and verdict.change.strip():
             changes += 1
+            # The person corrected the form: what the model answered on it is not kept for later forms.
+            if memory := MEMORY.get():
+                memory.forget_pending(job.id)
             report = await refill(verdict.change.strip(), report)
             traced.note(f"== finish_form after a change: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
             if report.status != "ready" or not report.submit_selector:

@@ -17,6 +17,7 @@ from aihawk.apply import LIMITS, MAILBOXES, NOTE, BrowserDidNotOpen, Limits, Out
 from aihawk.apply import sign_in as sign_in_browser
 from aihawk.config import Config, ConfigError, key_variable, load_config, provider_name
 from aihawk.database import load_manifest, search
+from aihawk.known import MEMORY
 from aihawk.library import Library
 from aihawk.liveness import posting_is_closed
 from aihawk.llm import ACCOUNT_CAUSES, SPEND, Gateway, Mark, cause, make_client, no_credit, not_answering, refused, sees_pictures, staged
@@ -462,6 +463,8 @@ class Session:
             return self._ended(item, host, outcome, {}, started, plugin, log)
         mark = SPEND.mark()
         told = NOTE.set(note)
+        # What the model answers on this form is kept for later forms once it is sent (aihawk.known).
+        remembered = MEMORY.set(self.store)
         LIMITS.set(Limits(self.config.max_form_turns, self.config.max_form_tokens))
         # Counted before the wait for the engine, so that the engine is either already coming (waited for) or not started.
         self.browsers += 1
@@ -480,6 +483,8 @@ class Session:
         finally:
             self.browsers -= 1
             NOTE.reset(told)
+            MEMORY.reset(remembered)
+        self.store.settle_learned(item.job.id, outcome.status in SUBMITTED)
         used = await self._record(item, host, outcome, mark)
         return self._ended(item, host, outcome, used, started, plugin, log)
 
