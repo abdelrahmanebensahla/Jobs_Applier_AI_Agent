@@ -171,29 +171,6 @@ def test_the_form_reads_with_its_labels_kinds_options_and_what_is_required() -> 
     assert by_label["Resume/CV"]["kind"] == "file"
 
 
-def test_a_greenhouse_form_is_filled_in_one_call_and_sent_with_no_agent_turn(cv_file: Path, tmp_path: Path) -> None:
-    model = Model()
-
-    async def work(browser: Chromium, page: Any) -> Any:
-        job = Job("g", "Faropoint", "Software Engineer", "NYC", "https://job-boards.greenhouse.io/faropoint/jobs/1", "https://job-boards.greenhouse.io/faropoint/jobs/1", "")
-        outcome = await run_on_page(browser, [], model, "m", job, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
-        values = await page.evaluate("""() => Object.fromEntries(Array.from(document.querySelectorAll('input, textarea'))
-            .filter(el => el.name).map(el => [el.name, el.type === 'checkbox' ? String(el.checked) : el.type === 'file' ? Array.from(el.files).map(f => f.name).join() : el.value]))""")
-        return outcome, values, await page.evaluate("document.body.dataset.sent || ''")
-
-    outcome, values, sent = asyncio.run(on_form("greenhouse", work))
-    assert values["first_name"] == "Ada" and values["last_name"] == "Rossi" and values["email"] == "ada@example.org"
-    assert values["resume"] == "ada-resume.pdf"
-    # The custom dropdowns were opened, read and chosen: yes to authorized, no to sponsorship, the declining option.
-    assert (values["question_2"], values["question_3"], values["gender"]) == ("Yes", "No", "Decline To Self Identify")
-    assert values["consent"] == "true"
-    # Never an em dash, whatever the model wrote.
-    assert values["question_4"] == "Your team builds billing systems, my field."
-    assert sent == "1" and model.agent_turns() == 0
-    assert sum(1 for request in model.requests if "one a line:" in request["messages"][1]["content"]) == 1
-    assert outcome.steps == 1
-
-
 def test_a_lever_form_with_a_select_radios_and_boxes_is_filled_and_sent(cv_file: Path, tmp_path: Path) -> None:
     model = Model()
 
@@ -209,8 +186,9 @@ def test_a_lever_form_with_a_select_radios_and_boxes_is_filled_and_sent(cv_file:
         return outcome, state
 
     outcome, state = asyncio.run(on_form("lever", work))
-    assert state == {"source": "Company website", "authorized": "Yes", "languages": ["Python", "SQL"], "resume": 1, "sent": "1"}
-    assert model.agent_turns() == 0 and outcome.status in ("submitted", "unconfirmed")
+    # Every required field is known by rule, so no model is asked, and the optional boxes stay empty.
+    assert state == {"source": "Company website", "authorized": "Yes", "languages": [], "resume": 1, "sent": "1"}
+    assert model.agent_turns() == 0 and form_calls(model) == [] and outcome.status in ("submitted", "unconfirmed")
 
 
 def test_an_ashby_form_hands_what_it_cannot_see_to_the_agent_with_the_rest_done(cv_file: Path, tmp_path: Path) -> None:
@@ -249,3 +227,82 @@ def test_quick_vendors_only() -> None:
     assert {"greenhouse", "lever", "ashby"} <= QUICK_VENDORS
     assert "workday" not in QUICK_VENDORS and "oracle" not in QUICK_VENDORS
     assert apply_module.QUICK_VENDORS is QUICK_VENDORS
+
+
+def form_calls(model: Model) -> list[dict[str, Any]]:
+    return [request for request in model.requests if request.get("response_format") and "one a line:" in request["messages"][1]["content"]]
+
+
+def test_standard_fields_are_filled_by_rule_and_a_form_with_nothing_else_required_asks_no_model(cv_file: Path, tmp_path: Path) -> None:
+    # Name, email, phone, LinkedIn, the CV, work authorization, sponsorship, gender, consent: all known. The optional "why us"
+    # is left empty rather than paid for.
+    model = Model()
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        job = Job("g", "Faropoint", "Software Engineer", "NYC", "https://job-boards.greenhouse.io/faropoint/jobs/1", "https://job-boards.greenhouse.io/faropoint/jobs/1", "")
+        outcome = await run_on_page(browser, [], model, "m", job, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+        values = await page.evaluate("""() => Object.fromEntries(Array.from(document.querySelectorAll('input, textarea'))
+            .filter(el => el.name).map(el => [el.name, el.type === 'checkbox' ? String(el.checked) : el.type === 'file' ? Array.from(el.files).map(f => f.name).join() : el.value]))""")
+        return outcome, values, await page.evaluate("document.body.dataset.sent || ''")
+
+    _, values, sent = asyncio.run(on_form("greenhouse", work))
+    assert (values["first_name"], values["last_name"], values["email"], values["phone"]) == ("Ada", "Rossi", "ada@example.org", "+1 201 555 0142")
+    assert values["question_1"] == "linkedin.com/in/ada-rossi" and values["resume"] == "ada-resume.pdf"
+    assert (values["question_2"], values["question_3"], values["gender"], values["consent"]) == ("Yes", "No", "Decline To Self Identify", "true")
+    assert values["question_4"] == ""
+    assert sent == "1" and form_calls(model) == [] and model.agent_turns() == 0
+
+
+REQUIRED_QUESTION = """<script>
+  const area = document.querySelector('#question_4');
+  area.required = true;
+  area.closest('form') && area.labels[0].insertAdjacentHTML('beforeend', '<span>*</span>');
+  document.querySelector('label[for=question_4]').insertAdjacentHTML('afterend',
+    '<label for="years">How many years of Python experience do you have?<span>*</span></label><input id="years" name="years" required>');
+</script>"""
+
+
+def test_the_model_is_asked_only_what_is_left_and_its_answer_is_reused_on_the_next_form(cv_file: Path, tmp_path: Path) -> None:
+    from aihawk.known import MEMORY
+    from aihawk.store import Store
+
+    store = Store(tmp_path / "jobs.db")
+    REPLIES["years of python"] = "5"
+
+    async def apply_once(company: str, job_id: str) -> tuple[Model, dict[str, str]]:
+        model = Model()
+
+        async def work(browser: Chromium, page: Any) -> Any:
+            await page.add_script_tag(content=REQUIRED_QUESTION.split("<script>")[1].split("</script>")[0])
+            job = Job(job_id, company, "Software Engineer", "NYC", f"https://job-boards.greenhouse.io/{company}/jobs/1", f"https://job-boards.greenhouse.io/{company}/jobs/1", "")
+            token = MEMORY.set(store)
+            try:
+                outcome = await run_on_page(browser, [], model, "m", job, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+            finally:
+                MEMORY.reset(token)
+            store.settle_learned(job_id, outcome.status in ("submitted", "unconfirmed"))
+            return await page.evaluate("({years: document.querySelector('#years').value, why: document.querySelector('#question_4').value})")
+
+        return model, await on_form("greenhouse", work)
+
+    try:
+        model, values = asyncio.run(apply_once("Faropoint", "g1"))
+        asked = form_calls(model)
+        assert len(asked) == 1
+        fields = asked[0]["messages"][1]["content"].split("one a line:\n", 1)[1].splitlines()
+        # Only the two questions no rule answers; none of the standard fields.
+        assert {json.loads(line)["label"] for line in fields} == {"Why do you want to work at Faropoint?", "How many years of Python experience do you have?"}
+        assert values == {"years": "5", "why": "Your team builds billing systems, my field."}
+        assert {item.question for item in store.learned()} == {"Why do you want to work at Faropoint?", "How many years of Python experience do you have?"}
+
+        # The next company: the years come from the first form; the "why us" is written again, with the first one as a draft.
+        model, values = asyncio.run(apply_once("Kira", "g2"))
+        asked = form_calls(model)
+        assert len(asked) == 1
+        fields = [json.loads(line) for line in asked[0]["messages"][1]["content"].split("one a line:\n", 1)[1].splitlines()]
+        assert [item["label"] for item in fields] == ["Why do you want to work at Faropoint?"]
+        assert fields[0]["earlier"] == ["Your team builds billing systems, my field."]
+        assert values["years"] == "5"
+    finally:
+        del REPLIES["years of python"]
+        store.close()

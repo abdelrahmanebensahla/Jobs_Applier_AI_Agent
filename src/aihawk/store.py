@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from aihawk.database import Job, posting_keys
+from aihawk.known import Learned, words
 from aihawk.secret import is_sealed, seal, unseal
 
 SCHEMA = """
@@ -126,6 +127,23 @@ CREATE TABLE IF NOT EXISTS answers (
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL,
     source TEXT NOT NULL,
+    updated TEXT NOT NULL
+)
+"""
+
+# What the model answered on a form, kept to answer the same question again without it (known.py). A row is pending (kept = 0)
+# from the moment the form is filled until its application ends: kept when it was sent, dropped otherwise.
+LEARNED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS learned_answers (
+    id INTEGER PRIMARY KEY,
+    question TEXT NOT NULL,
+    norm TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    company TEXT NOT NULL,
+    tailored INTEGER NOT NULL,
+    job_id TEXT NOT NULL,
+    kept INTEGER NOT NULL DEFAULT 0,
     updated TEXT NOT NULL
 )
 """
@@ -282,6 +300,9 @@ class Store:
         self._db.execute(VARIANTS_SCHEMA)
         self._db.execute(USAGE_SCHEMA)
         self._db.execute(OUTREACH_SCHEMA)
+        self._db.execute(LEARNED_SCHEMA)
+        # Answers left pending by an application that never ended (the app was closed during it) are not kept.
+        self._db.execute("DELETE FROM learned_answers WHERE kept = 0")
         self._db.execute("CREATE INDEX IF NOT EXISTS resume_variants_job ON resume_variants (job_id)")
         # A store from before the cost was kept gets the column; the rows keep their nulls.
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
@@ -523,6 +544,50 @@ class Store:
         else:
             self._db.execute("DELETE FROM answers WHERE name = ?", (name,))
         self._db.commit()
+
+    # Answers the model gave on forms that were sent, for the same questions on later forms (known.py).
+    def learned(self) -> list[Learned]:
+        """Every kept answer, the newest first."""
+        rows = self._db.execute("SELECT question, answer, kind, company, tailored FROM learned_answers WHERE kept = 1 ORDER BY id DESC").fetchall()
+        return [Learned(row["question"], row["answer"], row["kind"], row["company"], bool(row["tailored"])) for row in rows]
+
+    def learn(self, job_id: str, answers: list[Learned]) -> None:
+        """A form's answers, pending until its application ends (settle_learned)."""
+        self._db.executemany(
+            "INSERT INTO learned_answers (question, norm, kind, answer, company, tailored, job_id, kept, updated) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+            [(item.question, words(item.question), item.kind, item.answer, item.company, int(item.tailored), job_id, _now()) for item in answers],
+        )
+        self._db.commit()
+
+    def forget_pending(self, job_id: str) -> None:
+        """A form's pending answers, dropped: the person changed the form, or it was not sent."""
+        self._db.execute("DELETE FROM learned_answers WHERE job_id = ? AND kept = 0", (job_id,))
+        self._db.commit()
+
+    def settle_learned(self, job_id: str, sent: bool) -> int:
+        """A form's pending answers kept when it was sent, each replacing an earlier answer to the same question (for the same
+        company, when it was written for one); dropped otherwise. How many were kept."""
+        if not sent:
+            self.forget_pending(job_id)
+            return 0
+        rows = self._db.execute("SELECT id, norm, company, tailored FROM learned_answers WHERE job_id = ? AND kept = 0", (job_id,)).fetchall()
+        for row in rows:
+            if row["tailored"]:
+                self._db.execute("DELETE FROM learned_answers WHERE kept = 1 AND norm = ? AND company = ?", (row["norm"], row["company"]))
+            else:
+                self._db.execute("DELETE FROM learned_answers WHERE kept = 1 AND norm = ? AND tailored = 0", (row["norm"],))
+        self._db.execute("UPDATE learned_answers SET kept = 1, updated = ? WHERE job_id = ? AND kept = 0", (_now(), job_id))
+        self._db.commit()
+        return len(rows)
+
+    def forget_learned(self, question: str = "") -> int:
+        """Kept answers forgotten: those to `question`, or every one. How many."""
+        if question:
+            cursor = self._db.execute("DELETE FROM learned_answers WHERE norm = ?", (words(question),))
+        else:
+            cursor = self._db.execute("DELETE FROM learned_answers")
+        self._db.commit()
+        return cursor.rowcount
 
     def set_score(self, job_id: str, score: float) -> None:
         self._db.execute("UPDATE jobs SET status = 'scored', score = ?, updated = ? WHERE id = ?", (score, _now(), job_id))
