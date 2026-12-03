@@ -262,3 +262,27 @@ def test_with_headless_on_the_application_is_started_headless(home: Path, monkey
     asyncio.run(app.session.apply(item, lambda line: None))
     assert seen == [True]
     app.session.close()
+
+
+def test_a_refresh_that_fails_says_why_and_keeps_the_details(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    from aihawk import errors
+    from aihawk.library import LibraryError
+
+    async def run() -> None:
+        app = stocked(home)
+        async with app.run_test(size=(140, 40)) as pilot:
+
+            async def sync(*_: Any) -> None:
+                raise LibraryError("Cannot save the jobs on this computer (PermissionError: in use). Close other AIHawk windows, then try again.")
+
+            monkeypatch.setattr(app.session, "sync", sync)
+            monkeypatch.setattr(app.session.library, "complete", lambda: True)
+            app.action_refresh_listings()
+            for _ in range(40):
+                await pilot.pause(0.05)
+                if "refresh failed" in last_line(app):
+                    break
+            assert last_line(app).startswith("The refresh failed: Cannot save the jobs on this computer")
+            assert errors.LOG in last_line(app)
+
+    asyncio.run(run())

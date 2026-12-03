@@ -63,6 +63,10 @@ class Library:
         # Set when AIHawk closes: a download in its thread stops at its next part, instead of going on for minutes after the
         # screen is gone.
         self.stopping = threading.Event()
+        # Held while a search reads the files here, and while the files change under it (a delta merged, a new build started,
+        # a downloaded file put in place). On Windows a file a search has open cannot be deleted or replaced: without this, a
+        # refresh that merged the deltas while the scoring read a description failed with "file in use".
+        self.lock = threading.RLock()
         if (folder / STATE).is_file():
             try:
                 self.state = json.loads((folder / STATE).read_text(encoding="utf-8"))
@@ -142,14 +146,15 @@ class Library:
 
     def descriptions(self, urls: list[str]) -> list[str]:
         """The descriptions of these postings, in order; empty where there is none, or the posting is not here."""
-        connection = duckdb.connect()
-        try:
-            if not urls or not self.view(connection):
-                return [""] * len(urls)
-            marks = ", ".join("?" for _ in urls)
-            found = dict(connection.execute(f"SELECT url, description FROM postings WHERE url IN ({marks})", urls).fetchall())
-        finally:
-            connection.close()
+        with self.lock:
+            connection = duckdb.connect()
+            try:
+                if not urls or not self.view(connection):
+                    return [""] * len(urls)
+                marks = ", ".join("?" for _ in urls)
+                found = dict(connection.execute(f"SELECT url, description FROM postings WHERE url IN ({marks})", urls).fetchall())
+            finally:
+                connection.close()
         return [found.get(url) or "" for url in urls]
 
     # Bringing it here.
@@ -164,15 +169,17 @@ class Library:
         A delta chain that cannot be followed, or a build the dataset no longer has, starts over from the newest."""
         base = manifest.get("base_url") or location.replace("\\", "/").rsplit("/", 1)[0]
         if not self.state or self._chain(manifest) is None:
-            self._start(manifest, base)
+            with self.lock:
+                self._start(manifest, base)
         for delta in self._chain(manifest) or []:
-            self._fetch(delta["url"], self.deltas / delta["url"].rsplit("/", 1)[-1])
+            self._fetch(delta["url"], self.deltas / delta["url"].rsplit("/", 1)[-1], lock=self.lock)
             self.state["at"] = delta["build"]
             self._save()
             arrived()
         self.state["at"] = manifest["build"]
         self._save()
-        self._merge_deltas()
+        with self.lock:
+            self._merge_deltas()
         needed = self.needed()
         total = len(needed)
         progress(sum(1 for chunk in needed if chunk["name"] in self.state["have"]), total)
@@ -194,13 +201,14 @@ class Library:
                     on_bytes(here + partial, size)
 
             try:
-                self._fetch(f"{self.state['base_url']}/{chunk['name']}", self.chunks / chunk["name"], read)
+                self._fetch(f"{self.state['base_url']}/{chunk['name']}", self.chunks / chunk["name"], read, self.lock)
             except LibraryError as error:
                 gone = error.status in (401, 404)
                 if not gone or self.state["build"] == manifest["build"]:
                     raise
                 # The build this computer started from is gone from the dataset: the newest one, from the start.
-                self._start(manifest, base)
+                with self.lock:
+                    self._start(manifest, base)
                 self.sync(manifest, location, progress, arrived, on_bytes)
                 return
             self.state["have"].append(chunk["name"])
@@ -261,7 +269,7 @@ class Library:
         partial.replace(self.folder / STATE)
 
     @staticmethod
-    def _fetch(source: str, path: Path, read: Callable[[int], None] = lambda count: None) -> None:
+    def _fetch(source: str, path: Path, read: Callable[[int], None] = lambda count: None, lock: threading.RLock | None = None) -> None:
         """A file into `path`, in one rename at the end: a search never reads half of one. `read` is told how many bytes
         each part of it was."""
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -282,6 +290,17 @@ class Library:
             partial.unlink(missing_ok=True)
             if error.errno == errno.ENOSPC:
                 raise LibraryError("The disk is full. AIHawk needs about 2 GB free for the jobs. Free some space, then start AIHawk again.") from error
+            if not isinstance(error, (urllib.error.URLError, ConnectionError, TimeoutError)) and error.filename:
+                # A file here that could not be written, which no connection mends: said as what it is.
+                raise LibraryError(f"Cannot save the jobs on this computer ({type(error).__name__}: {error}). Close other AIHawk windows, then try again.") from error
             status = error.code if isinstance(error, urllib.error.HTTPError) else 0
             raise LibraryError("Cannot download the jobs. Check your internet connection, then start AIHawk again.", status) from error
-        partial.replace(path)
+        try:
+            if lock is None:
+                partial.replace(path)
+            else:
+                with lock:
+                    partial.replace(path)
+        except OSError as error:
+            partial.unlink(missing_ok=True)
+            raise LibraryError(f"Cannot save the jobs on this computer ({type(error).__name__}: {error}). Close other AIHawk windows, then try again.") from error

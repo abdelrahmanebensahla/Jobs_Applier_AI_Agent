@@ -2305,10 +2305,10 @@ def hold_second_chunk(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
     gate = threading.Event()
     fetch = Library._fetch
 
-    def slow(source: str, path: Path, read: Any = lambda count: None) -> None:
+    def slow(source: str, path: Path, read: Any = lambda count: None, lock: Any = None) -> None:
         if path.name.startswith("titles_"):
             gate.wait(20)
-        fetch(source, path, read)
+        fetch(source, path, read, lock)
 
     monkeypatch.setattr(Library, "_fetch", staticmethod(slow))
     return gate
