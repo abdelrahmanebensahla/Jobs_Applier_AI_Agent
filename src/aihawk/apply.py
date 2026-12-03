@@ -40,6 +40,7 @@ from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
 from aihawk.quickfill import QUICK_VENDORS, SURE_VENDORS, quick_fill, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
+from aihawk.signin import Account, SignIn, is_workday, workday
 from aihawk.store import Proof, safe_name
 from aihawk.telemetry import vendor_of
 from aihawk.text import plain_dashes
@@ -1015,6 +1016,7 @@ async def run_on_page(
     typing_wpm: int = 0,
     reviewer: Reviewer | None = None,
     review_minutes: int = 0,
+    sign_in: Account | None = None,
 ) -> Outcome:
     brief = (
         f"The form: {job.apply_url}\nThe job: {job.title} at {job.company}\nThe CV file to upload: {cv_file}\n"
@@ -1034,10 +1036,39 @@ async def run_on_page(
         gate = (reviewer, review_minutes, job) if reviewer and review_minutes else None
         vendor = vendor_of(site_of(job.apply_url))
         quick = (cv_file, vendor) if vendor in QUICK_VENDORS else None
-        return await _run_on_page(session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit, gate, quick)
+        way_in = await _way_in(session, vendor, sign_in, traced)
+        if way_in.reason:
+            return Outcome("blocked", way_in.summary, made_account=way_in.made_account, reason=way_in.reason, steps=way_in.steps)
+        if way_in.reached:
+            brief += SIGNED_IN
+        outcome = await _run_on_page(session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit, gate, quick)
+        return replace(outcome, made_account=outcome.made_account or way_in.made_account) if way_in.made_account else outcome
     finally:
         CLOCK.reset(token)
         traced.note(clock.summary())
+
+
+# What the model is told when code signed in for it: the brief's line on the account is then out of date.
+SIGNED_IN = (
+    "\n\nYou are signed in to this site already, with the account above (made just now if there was none): the form is open at "
+    "its first step. Do not sign in, sign out or make an account."
+)
+
+
+async def _way_in(session: Browser, vendor: str, account: Account | None, traced: _Traced) -> SignIn:
+    """A Workday account signed in to or made by code (signin.py), before any model turn; nothing done on any other site."""
+    if account is None or not account.password or not account.email:
+        return SignIn(False)
+    page = await is_workday(session, vendor)
+    if page is None:
+        return SignIn(False)
+    started = time.monotonic()
+    done = await workday(session, account, page)
+    traced.note(
+        f"== way in by code: {'on the form' if done.reached else done.reason or 'left for the model'}, {done.steps} browser calls, "
+        f"{time.monotonic() - started:.1f}s{', account made' if done.made_account else ''}. {done.summary}".rstrip()
+    )
+    return done
 
 
 async def _run_on_page(
@@ -1302,6 +1333,7 @@ async def apply_to_job(
     short_typing_wpm: int = 0,
     reviewer: Reviewer | None = None,
     review_minutes: int = 0,
+    sign_in: Account | None = None,
 ) -> Outcome:
     """Open the browser on the person's profile, fill the job's form and send it: the person's selection and Enter came before."""
     # Without the profile: the application before this one closed the browser a moment ago, and its lock may not be gone yet. The
@@ -1321,7 +1353,7 @@ async def apply_to_job(
                 return Outcome("blocked", f"the form did not load: {tool_text(navigated)}", reason=FORM_NOT_LOADED)
             return await run_on_page(
                 session, tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account, pictures, typed_limit,
-                reviewer=reviewer, review_minutes=review_minutes,
+                reviewer=reviewer, review_minutes=review_minutes, sign_in=sign_in,
             )
         finally:
             await session.call_tool("browser_close", {})

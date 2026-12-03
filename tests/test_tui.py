@@ -3356,7 +3356,7 @@ def reviewing_apply(app: AIHawk, said: list[Any], wait_s: float | None = None) -
     """apply_to_job that shows the person a filled form, as the real one does, and sends only on their Send."""
 
     async def apply_to_job(client: Any, model: str, job: Any, *rest: Any) -> Outcome:
-        reviewer, minutes = rest[-2], rest[-1]
+        reviewer, minutes = rest[-3], rest[-2]
         assert reviewer is not None and minutes == 15
         review = Review(job.company, job.title, job.apply_url, (("First name", "Ada"),), "filled", 0, job.id)
         try:
