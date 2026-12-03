@@ -1,0 +1,93 @@
+<!doctype html><html><head><title>Job Application for Support Engineering Manager at Acme</title>
+<style>.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)} .requiredInput{opacity:0;height:2px;width:100%;position:absolute;bottom:0}</style></head><body>
+<!-- Greenhouse's markup as a live form showed it on 2026-12-03 (job-boards.greenhouse.io, read only, nothing sent), cut down to
+     one field of each kind, with scripts standing in for React Select: a dropdown with a hidden required input under it, the
+     city box that looks its options up as one types, the CV input labelled "Attach", and the page shown once sent. -->
+<form id="application-form" class="application--form">
+  <div class="field-wrapper"><label id="first_name-label" for="first_name" class="label">First Name<span aria-hidden="true">*</span></label>
+    <input id="first_name" aria-label="First Name" aria-required="true" type="text" maxlength="255"></div>
+  <div class="field-wrapper"><label id="last_name-label" for="last_name" class="label">Last Name<span aria-hidden="true">*</span></label>
+    <input id="last_name" aria-label="Last Name" aria-required="true" type="text" maxlength="255"></div>
+  <div class="field-wrapper"><label id="email-label" for="email" class="label">Email<span aria-hidden="true">*</span></label>
+    <input id="email" aria-label="Email" aria-required="true" type="text" maxlength="255"></div>
+  <fieldset class="phone-input"><legend class="visually-hidden">Phone</legend>
+    <label id="phone-label" for="phone" class="label">Phone</label><input id="phone" class="iti__tel-input" aria-label="Phone" aria-required="false" type="tel"></fieldset>
+  <div class="field-wrapper select" data-async="1"><label id="candidate-location-label" for="candidate-location" class="label select__label">Location (City)<span aria-hidden="true">*</span></label>
+    <div class="select-shell"><div class="select__control"><div class="select__placeholder"></div>
+      <input class="select__input" id="candidate-location" type="text" aria-autocomplete="list" aria-labelledby="candidate-location-label" aria-required="true" role="combobox"></div>
+      <input required tabindex="-1" aria-hidden="true" class="requiredInput"></div>
+    <button type="button" class="btn--tertiary">Locate me</button></div>
+  <div class="field-wrapper"><div role="group" aria-labelledby="upload-label-resume" aria-required="true" class="file-upload">
+    <div id="upload-label-resume" class="label upload-label">Resume/CV<span aria-hidden="true">*</span></div>
+    <div><button type="button" class="btn btn--pill" id="attach-resume">Attach</button><label class="visually-hidden" for="resume">Attach</label>
+      <input id="resume" class="visually-hidden" type="file" accept=".pdf,.doc,.docx,.txt,.rtf"></div>
+    <button type="button" class="btn btn--pill" data-testid="resume-text">Enter manually</button></div></div>
+  <div class="field-wrapper"><div role="group" aria-labelledby="upload-label-cover_letter" aria-required="false" class="file-upload">
+    <div id="upload-label-cover_letter" class="label upload-label">Cover Letter</div>
+    <div><button type="button" class="btn btn--pill">Attach</button><label class="visually-hidden" for="cover_letter">Attach</label>
+      <input id="cover_letter" class="visually-hidden" type="file"></div></div></div>
+  <div class="field-wrapper"><label id="question_21-label" for="question_21">LinkedIn Profile</label>
+    <input id="question_21" aria-label="LinkedIn Profile" aria-required="false" type="text"></div>
+  <div class="field-wrapper select" data-options="No|Yes, EU Blue Card|Yes, but not one of the visas listed here"><label id="question_24-label" for="question_24" class="label select__label">Will you now or in the future require sponsorship for a visa to remain in your current location?<span aria-hidden="true">*</span></label>
+    <div class="select-shell"><div class="select__control"><div class="select__placeholder">Select...</div>
+      <input class="select__input" id="question_24" type="text" aria-autocomplete="list" aria-labelledby="question_24-label" aria-required="true" role="combobox"></div>
+      <input required tabindex="-1" aria-hidden="true" class="requiredInput"></div></div>
+  <div class="field-wrapper select" data-options="Yes|No"><label id="question_25-label" for="question_25" class="label select__label">Have you previously worked at or consulted for Acme?<span aria-hidden="true">*</span></label>
+    <div class="select-shell"><div class="select__control"><div class="select__placeholder">Select...</div>
+      <input class="select__input" id="question_25" type="text" aria-autocomplete="list" aria-labelledby="question_25-label" aria-required="true" role="combobox"></div>
+      <input required tabindex="-1" aria-hidden="true" class="requiredInput"></div></div>
+  <div class="field-wrapper select" data-options="Male|Female|Decline To Self Identify"><label id="gender-label" for="gender" class="label select__label">Gender</label>
+    <div class="select-shell"><div class="select__control"><div class="select__placeholder">Select...</div>
+      <input class="select__input" id="gender" type="text" aria-autocomplete="list" aria-labelledby="gender-label" aria-required="false" role="combobox"></div></div></div>
+  <button type="submit" class="btn btn--pill">Submit application</button>
+</form>
+<script>
+  const PLACES = ['Jersey City, New Jersey, United States', 'Jersey Shore, Pennsylvania, United States'];
+  document.querySelector('#attach-resume').addEventListener('click', () => document.querySelector('#resume').click());
+  document.querySelectorAll('.select').forEach((field, number) => {
+    const input = field.querySelector('[role=combobox]');
+    const shown = field.querySelector('.select__placeholder');
+    const kept = field.querySelector('.requiredInput');
+    const fixed = field.dataset.options ? field.dataset.options.split('|') : null;
+    let menu = null;
+    const close = () => { if (menu) { menu.remove(); menu = null; } };
+    const pick = o => { shown.textContent = o; shown.className = 'select__single-value'; if (kept) kept.value = o; field.dataset.picked = o; input.value = ''; close(); };
+    const open = () => {
+      close();
+      const typed = input.value.split(',')[0].trim().toLowerCase();
+      const list = fixed ? fixed.filter(o => o.toLowerCase().includes(typed)) : (typed ? PLACES.filter(p => p.toLowerCase().startsWith(typed.split(' ')[0])) : []);
+      menu = document.createElement('div');
+      menu.setAttribute('role', 'listbox');
+      list.forEach((o, i) => {
+        const option = document.createElement('div');
+        option.setAttribute('role', 'option');
+        option.id = 'react-select-' + input.id + '-option-' + i;
+        option.className = 'select__option';
+        option.textContent = o;
+        option.addEventListener('mousedown', event => { event.preventDefault(); pick(o); });
+        menu.appendChild(option);
+      });
+      field.appendChild(menu);
+    };
+    input.addEventListener('click', () => { if (fixed) open(); });
+    input.addEventListener('input', () => { if (fixed) open(); else setTimeout(open, 400); });
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Escape') close();
+      if (event.key === 'Enter' && menu && menu.firstChild) { event.preventDefault(); pick(menu.firstChild.textContent); }
+    });
+  });
+  document.querySelector('#application-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const missing = [];
+    for (const id of ['first_name', 'last_name', 'email']) if (!document.getElementById(id).value) missing.push(id);
+    if (!document.querySelector('#resume').files.length) missing.push('resume');
+    document.querySelectorAll('.select').forEach(f => { if (f.querySelector('[aria-required=true]') && !f.dataset.picked) missing.push(f.querySelector('[role=combobox]').id); });
+    document.body.dataset.missing = missing.join(',');
+    if (missing.length) return;
+    document.body.dataset.sent = '1';
+    document.body.dataset.picked = JSON.stringify(Array.from(document.querySelectorAll('.select')).map(f => f.dataset.picked || ''));
+    document.body.dataset.cover = String(document.querySelector('#cover_letter').files.length);
+    document.querySelector('#application-form').outerHTML = '<div id="application_confirmation"><h1>Thank you for applying.</h1><p>Your application has been received.</p></div>';
+  });
+</script>
+</body></html>
