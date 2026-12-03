@@ -78,6 +78,10 @@ SITE_NAMES = {
     "successfactors": "SuccessFactors", "ukg": "UKG", "adp": "ADP",
 }
 ALL_SITES = "*all"
+HEADLESS_ON = (
+    "Applications run with no browser window from the next batch. A few sites check for that and may refuse, and signing in to "
+    "your mail still opens a window."
+)
 AUTO_APPROVE_QUESTION = "Send every filled form without showing it to you first?"
 AUTO_APPROVE_HINT = (
     "Forms are still filled from your resume and your answers only. A form AIHawk cannot finish, such as one asking for something "
@@ -1063,6 +1067,7 @@ class AIHawk(App[None]):
             ("exclude", "Leave out", ", ".join(config.filters.exclude)),
             ("max_age_days", "Posted within (days)", str(config.max_age_days)),
             ("max_browsers", "Windows at once", f"{config.max_browsers} (fewer when memory is low)"),
+            ("headless", "Hide browser windows", "on: applications run with no window" if config.headless else "off: you can watch each window"),
             ("auto_approve", "Auto-approve forms", "on: filled forms are sent without review" if config.auto_approve else "off: you review each form"),
             ("resume", "Resume", (self.session.resume_name() or "loaded") if config.cv.is_file() else "none yet"),
             ("answers", "Your answers", str(len(self.own_answers()))),
@@ -1102,6 +1107,10 @@ class AIHawk(App[None]):
                 await self.change_key()
             elif choice == "auto_approve":
                 await self.toggle_auto_approve()
+            elif choice == "headless":
+                headless = not self.session.config.headless
+                self.session.change_setting("headless", "on" if headless else "off")
+                self.say(HEADLESS_ON if headless else "Browser windows are shown again from the next batch.")
             else:
                 now = next(now for key, _, now in self.setting_rows() if key == choice)
                 question, check = SETTING_QUESTIONS[choice]
@@ -1367,7 +1376,7 @@ class AIHawk(App[None]):
         many = len(self.windows) != 1
         head = (
             f"Sending {total} application{'' if total == 1 else 's'}: {done} done, {len(self.windows)} window{'s' if many else ''} open. "
-            "A few minutes each; you can watch the browser."
+            + ("A few minutes each." if self.session.config.headless else "A few minutes each; you can watch the browser.")
         )
         lines = [head, *(f"{window + 1}  {clipped(item.job.company, 40).plain}: {doing}" for window, (item, doing) in sorted(self.windows.items()))]
         panel.update("\n".join(lines))

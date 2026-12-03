@@ -166,6 +166,8 @@ class Config:
     # Whether every filled form is sent without the review: off unless the person turns it on in Settings. A form the model
     # could not finish (missing information, a screening question it may not answer) still stops and is never sent.
     auto_approve: bool = False
+    # Whether the applications run with no window on the screen. A sign-in, the recorder and the mail always show one.
+    headless: bool = False
     # How many browser windows apply at once, each to its own job.
     max_browsers: int = DEFAULT_MAX_BROWSERS
     # The most one form may take of the model: turns, and tokens sent in all.
@@ -513,6 +515,7 @@ def load_config(workspace: Path) -> Config:
         max_browsers=_browsers(raw.get("max_browsers", DEFAULT_MAX_BROWSERS)),
         review_minutes=_review(raw.get("review_minutes", DEFAULT_REVIEW_MINUTES)),
         auto_approve=_flag(raw.get("auto_approve", False), "auto_approve"),
+        headless=_flag(raw.get("headless", False), "headless"),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),

@@ -1303,15 +1303,16 @@ async def _open_browser(session: Browser, profile: Path) -> None:
 SECRET_VARIABLE = re.compile(r"API_KEY$|_SECRET|_TOKEN$|^AWS_|^AZURE_|^GOOGLE_APPLICATION_CREDENTIALS$", re.IGNORECASE)
 
 
-def server_parameters(upload_dir: Path, home: Path, typing_wpm: int = 0, short_typing_wpm: int = 0) -> StdioServerParameters:
+def server_parameters(upload_dir: Path, home: Path, typing_wpm: int = 0, short_typing_wpm: int = 0, headless: bool = False) -> StdioServerParameters:
     # The browser is given the environment without the providers' keys: nothing it does needs them.
     environment = {
         **{name: value for name, value in os.environ.items() if not SECRET_VARIABLE.search(name)},
         "INVISIBLE_MCP_HOST_MANAGED": "1",
         "INVISIBLE_MCP_UPLOAD_DIRS": str(upload_dir),
         "INVISIBLE_MCP_HOME": str(home),
-        # The person sees the window: what is done in their name happens in front of them.
-        "STEALTHFOX_HEADLESS": "0",
+        # The person sees the window, what is done in their name happening in front of them, unless they turned on headless
+        # for the applications. A sign-in, the recorder and anything that needs the person always open a window.
+        "STEALTHFOX_HEADLESS": "1" if headless else "0",
     }
     # The same server, typing at once (typing_wpm 0), or its typing hand moved to the person's pace and short fields to
     # theirs (aihawk.browser_server).
@@ -1323,13 +1324,15 @@ def server_parameters(upload_dir: Path, home: Path, typing_wpm: int = 0, short_t
 
 
 @asynccontextmanager
-async def _server(upload_dir: Path, home: Path, typing_wpm: int = 0, short_typing_wpm: int = 0) -> AsyncIterator[tuple[Browser, str]]:
+async def _server(
+    upload_dir: Path, home: Path, typing_wpm: int = 0, short_typing_wpm: int = 0, headless: bool = False,
+) -> AsyncIterator[tuple[Browser, str]]:
     """The browser server, started: a session on it, and the instructions it gives about driving a page."""
     home.mkdir(parents=True, exist_ok=True)
     try:
         # The server's own messages go to a file: on the person's terminal they would draw over the screen.
         with (home / "server.log").open("a", encoding="utf-8") as server_log:
-            async with stdio_client(server_parameters(upload_dir, home, typing_wpm, short_typing_wpm), errlog=server_log) as (read, write), ClientSession(read, write) as session:
+            async with stdio_client(server_parameters(upload_dir, home, typing_wpm, short_typing_wpm, headless), errlog=server_log) as (read, write), ClientSession(read, write) as session:
                 started = await session.initialize()
                 yield _Patient(session), started.instructions or ""
     except ExceptionGroup as group:
@@ -1358,6 +1361,7 @@ async def apply_to_job(
     reviewer: Reviewer | None = None,
     review_minutes: int = 0,
     sign_in: Account | None = None,
+    headless: bool = False,
 ) -> Outcome:
     """Open the browser on the person's profile, fill the job's form and send it: the person's selection and Enter came before."""
     # Without the profile: the application before this one closed the browser a moment ago, and its lock may not be gone yet. The
@@ -1365,7 +1369,7 @@ async def apply_to_job(
     if blockers := browser_blockers():
         return Outcome("blocked", blockers[0].words, reason=blockers[0].name)
     shot = data_dir / "proofs" / f"{safe_name(job.id)}.png"
-    async with _server(cv_file.parent, data_dir / "browser", typing_wpm, short_typing_wpm) as (session, _server_rules):
+    async with _server(cv_file.parent, data_dir / "browser", typing_wpm, short_typing_wpm, headless) as (session, _server_rules):
         # The tools a form needs, described in a line or two, and a short version of the server's rules for driving a page: both
         # are sent on every turn (aihawk.form_tools).
         tools = form_tools((await session.list_tools()).tools)
