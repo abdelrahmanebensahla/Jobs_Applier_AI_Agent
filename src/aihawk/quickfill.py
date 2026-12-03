@@ -89,6 +89,9 @@ FORM_FIELDS = (
     if (['hidden', 'submit', 'button', 'reset', 'image', 'search'].includes(type)) continue;
     if (type !== 'file' && !shown(el)) continue;
     if (el.disabled || el.readOnly) continue;
+    // A control hidden from people and out of the tab order is the page's own bookkeeping: React Select keeps a required,
+    // see-through input under each dropdown, which read as a required field with no label on every Greenhouse form.
+    if (el.getAttribute('aria-hidden') === 'true' && el.tabIndex < 0 && type !== 'file') continue;
     if (type === 'radio' || type === 'checkbox') {
       const name = el.name || el.id;
       const target = shown(el) ? el : (el.labels && el.labels[0]) || el;

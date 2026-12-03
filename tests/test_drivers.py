@@ -147,3 +147,50 @@ def test_confirmation_by_code_needs_the_form_gone_or_the_address() -> None:
     assert not ashby.confirmed("https://jobs.ashbyhq.com/acme/1/application", words, form_shown=True)
     assert not ashby.confirmed("https://jobs.ashbyhq.com/acme/1/application", "Please fill in the required fields", form_shown=False)
     assert driver_for("workday") is None
+
+
+GREENHOUSE = {"previously worked at": "No", "location (city)": "Jersey City, NJ"}
+
+
+@pytest.fixture
+def greenhouse_replies() -> Any:
+    REPLIES.update(GREENHOUSE)
+    yield
+    for word in GREENHOUSE:
+        del REPLIES[word]
+
+
+def test_greenhouse_reads_the_cv_by_its_group_and_not_react_selects_hidden_inputs() -> None:
+    async def work(browser: Chromium, page: Any) -> Any:
+        return await read_fields(browser, DRIVERS["greenhouse"].extra)
+
+    fields = asyncio.run(on_form("greenhouse_live", work))
+    # Each dropdown's see-through required input read as a required field with no label: none is left.
+    assert all(item["label"] for item in fields)
+    files = {item["label"]: item["required"] for item in fields if item["kind"] == "file"}
+    assert files == {"Resume/CV": True, "Cover Letter": False}
+
+
+def test_a_greenhouse_form_is_filled_sent_and_confirmed_with_no_agent(cv_file: Path, tmp_path: Path, greenhouse_replies: Any) -> None:
+    model = Model()
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        job = Job("g", "Acme", "Support Manager", "NYC", "https://job-boards.greenhouse.io/acme/jobs/1", "https://job-boards.greenhouse.io/acme/jobs/1", "")
+        outcome = await run_on_page(browser, [], model, "m", job, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+        state = await page.evaluate(
+            "({sent: document.body.dataset.sent || '', missing: document.body.dataset.missing || '', picked: document.body.dataset.picked || '', cover: document.body.dataset.cover || ''})"
+        )
+        return outcome, state
+
+    outcome, state = asyncio.run(on_form("greenhouse_live", work))
+    assert state["sent"] == "1" and state["missing"] == "" and state["cover"] == "0"
+    # The city the lookup offered, sponsorship "No" from the stored answer, the model's "No", and the declining gender option.
+    assert json.loads(state["picked"]) == ["Jersey City, New Jersey, United States", "No", "No", "Decline To Self Identify"]
+    assert outcome.status == "submitted" and "read by code" in outcome.summary
+    assert model.agent_turns() == 0 and verify_calls(model) == [] and len(form_calls(model)) == 1
+
+
+def test_greenhouse_confirms_by_its_address() -> None:
+    greenhouse = DRIVERS["greenhouse"]
+    assert greenhouse.confirmed("https://job-boards.greenhouse.io/acme/jobs/1/confirmation", "", form_shown=True)
+    assert not greenhouse.confirmed("https://job-boards.greenhouse.io/acme/jobs/1", "Thank you for applying", form_shown=True)

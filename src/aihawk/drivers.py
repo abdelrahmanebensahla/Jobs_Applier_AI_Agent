@@ -131,7 +131,35 @@ ASHBY_UNFILLED = r"""(() => {
   return empty;
 })()"""
 
+# Greenhouse's own markup, read from a live form (job-boards.greenhouse.io) on 2026-12-03. Its file inputs are labelled by a
+# visually hidden "Attach" label; the question ("Resume/CV", "Cover Letter") and whether it is required are on the group around
+# them, through aria-labelledby and aria-required.
+GREENHOUSE_FIELDS = (
+    "(() => {"
+    + CSS_PATH
+    + r"""
+  const clean = t => String(t || '').replace(/[\u2731*]/g, '').replace(/\s+/g, ' ').trim();
+  const fields = [];
+  for (const el of document.querySelectorAll('input[type=file]')) {
+    const group = el.closest('[role=group][aria-labelledby]');
+    if (!group) continue;
+    const title = group.getAttribute('aria-labelledby').split(/\s+/).map(id => (document.getElementById(id) || {}).innerText || '').join(' ');
+    if (!clean(title)) continue;
+    fields.push({ patch: true, selector: cssPath(el), label: clean(title).slice(0, 200),
+      required: group.getAttribute('aria-required') === 'true' || /[*\u2731]\s*$/.test(title.trim()) });
+  }
+  return fields;
+})()"""
+)
+
 DRIVERS: dict[str, Driver] = {
+    "greenhouse": Driver(
+        "greenhouse",
+        extra=GREENHOUSE_FIELDS,
+        sure=True,
+        done_urls=(r"/confirmation$",),
+        done_texts=(r"thank(s| you) for applying", r"application has been (received|submitted)"),
+    ),
     "ashby": Driver(
         "ashby",
         extra=ASHBY_YES_NO,
