@@ -183,7 +183,7 @@ def test_with_auto_approve_on_the_application_gets_no_review_wait(home: Path, mo
     seen: list[int] = []
 
     async def apply_to_job(*args: Any) -> Any:
-        seen.append(args[-2])
+        seen.append(args[-3])
         raise RuntimeError("stop here")
 
     monkeypatch.setattr(session_module, "apply_to_job", apply_to_job)
@@ -225,3 +225,40 @@ def test_settings_change_how_many_windows_run_at_once_and_refuse_a_number_out_of
             assert app.session.windows_for(5) <= 2
 
     asyncio.run(run())
+
+
+def test_headless_is_off_unless_turned_on_and_only_the_applications_browser_hides(tmp_path: Path) -> None:
+    from aihawk.apply import server_parameters
+
+    config = load_config(tmp_path)
+    assert config.headless is False
+    save_setting(config, "headless", "on")
+    assert load_config(tmp_path).headless is True
+    assert server_parameters(tmp_path, tmp_path, headless=True).env["STEALTHFOX_HEADLESS"] == "1"
+    # A sign-in or the recorder starts the server with no word on it: its window shows.
+    assert server_parameters(tmp_path, tmp_path).env["STEALTHFOX_HEADLESS"] == "0"
+
+
+def test_with_headless_on_the_application_is_started_headless(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    import aihawk.session as session_module
+
+    save_setting(load_config(home), "headless", "on")
+    app = AIHawk(home)
+    seen: list[bool] = []
+
+    async def apply_to_job(*args: Any) -> Any:
+        seen.append(args[-1])
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(session_module, "apply_to_job", apply_to_job)
+    store = app.session.store
+    url = "https://boards.greenhouse.io/one/jobs/1"
+    store.add(Job("g1", "Green One", "Engineer", "Milan", url, url, "d"))
+    app.session._own_cv = lambda: home / "cv.pdf"  # type: ignore[method-assign]
+    (home / "cv.pdf").write_bytes(b"%PDF-1.4")
+    (home / "cv.md").write_text("# Ada", encoding="utf-8")
+    item = store.get("g1")
+    assert item is not None
+    asyncio.run(app.session.apply(item, lambda line: None))
+    assert seen == [True]
+    app.session.close()
