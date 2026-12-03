@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from aihawk import errors
-from aihawk.apply import LIMITS, MAILBOXES, NOTE, BrowserDidNotOpen, Limits, Outcome, Reviewer, apply_to_job, mail_provider, signed_in, site_of
+from aihawk.apply import LIMITS, MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, Reviewer, apply_to_job, limits_for, mail_provider, signed_in, site_of
 from aihawk.apply import sign_in as sign_in_browser
 from aihawk.config import Config, ConfigError, key_variable, load_config, provider_name
 from aihawk.database import load_manifest, search
@@ -465,7 +465,7 @@ class Session:
         told = NOTE.set(note)
         # What the model answers on this form is kept for later forms once it is sent (aihawk.known).
         remembered = MEMORY.set(self.store)
-        LIMITS.set(Limits(self.config.max_form_turns, self.config.max_form_tokens))
+        LIMITS.set(limits_for(vendor_of(host), self.config.max_form_turns, self.config.max_form_tokens))
         # Counted before the wait for the engine, so that the engine is either already coming (waited for) or not started.
         self.browsers += 1
         try:
