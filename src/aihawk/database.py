@@ -228,6 +228,8 @@ def search(library: Library, filters: Filters, max_age_days: int, limit: int = R
         clauses.append(f"NOT {clause}")
         parameters += words
 
+    # Held while the files are read: a refresh must not merge or replace them meanwhile (Library.lock).
+    library.lock.acquire()
     connection = duckdb.connect()
     try:
         if not library.view(connection):
@@ -245,6 +247,7 @@ def search(library: Library, filters: Filters, max_age_days: int, limit: int = R
         raise DatabaseError("The jobs saved on this computer cannot be read. Start AIHawk again.") from error
     finally:
         connection.close()
+        library.lock.release()
 
     rarities = _rarities(texts, patterns, [row.title for row in rows], postings)
     scored = []

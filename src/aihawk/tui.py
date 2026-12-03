@@ -1044,10 +1044,12 @@ class AIHawk(App[None]):
         except Stopped:
             return
         except (LibraryError, DatabaseError) as error:
-            self.say(str(error))
+            # Kept with its traceback too: a refresh that fails on the person's computer is told to the makers from errors.log.
+            errors.record(error)
+            self.say(f"The refresh failed: {error} Press F5 to try again; details are in {errors.LOG}.")
             return
         except Exception as error:  # noqa: BLE001  Said on the screen, as in start.
-            self.failed(error, step="press F5 to try again.")
+            self.failed(error, " Press F5 to try again.")
             return
         new = len({item.job.id for item in session.store.all()} - before)
         self.pages, self.page, self.wanted = [], 0, None
