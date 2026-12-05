@@ -8,14 +8,18 @@
      changed) in its shadow root. A question's words are a `span[slot=label-content]` child of its control, not an attribute; a
      radio question is an spl-radio-group of spl-radio hosts (role=radio, aria-checked), a text one an spl-input with the
      question's id. The consent box is an spl-checkbox outside it, and the send control oc-button[data-test=footer-submit].
-     Once sent, the page moves to .../success and says "Application submitted!". -->
+     Once sent, the page moves to .../success and says "Application submitted!".
+     The city box and the resume dropzone as read on a live form on 2026-12-05: the city box looks the place up as one types
+     and draws each place found as an spl-select-option (its id as `value`) in its shadow root, with the switch to typing it
+     by hand last; its `value` is the place picked, null before. The dropzone's file input covers its box at opacity 0, and a
+     file taken is listed in the host's `files` and the input emptied. -->
 <main id="step-1">
   <spl-dropzone data-test="apply-with-resume-container" label="Apply with your resume"></spl-dropzone>
   <spl-input id="first-name-input" label="First name" required></spl-input>
   <spl-input id="last-name-input" label="Last name" required></spl-input>
   <spl-input id="email-input" label="Email" type="email" required></spl-input>
   <spl-input id="confirm-email-input" label="Confirm your email" type="email" required></spl-input>
-  <spl-autocomplete id="spl-form-element_10" data-test="location-autocomplete" label="City"></spl-autocomplete>
+  <spl-autocomplete id="spl-form-element_10" data-test="location-autocomplete" label="City" required></spl-autocomplete>
   <spl-phone-field id="spl-form-element_5" label="Phone number" required></spl-phone-field>
   <spl-input id="linkedin-input" label="LinkedIn"></spl-input>
   <spl-dropzone data-test="resume-upload" label="Resume"></spl-dropzone>
@@ -47,14 +51,47 @@
     field(this, `<slot name="label-content"></slot><input id="${this.id}" type="${this.getAttribute('type') || 'text'}">`);
   } });
   customElements.define('spl-textarea', class extends valued('textarea') { connectedCallback() { if (!this.shadowRoot) field(this, `<slot name="label-content"></slot><textarea id="${this.id}"></textarea>`); } });
+  const PLACES = { 'jersey city': ['US_NJ_CITY_jersey_city', 'Jersey City, NJ, US'] };
   customElements.define('spl-autocomplete', class extends HTMLElement { connectedCallback() {
-    if (!this.shadowRoot) field(this, `<slot name="label-content"></slot><spl-input id="${this.id}" label="${this.getAttribute('label') || ''}"></spl-input>`);
-  } get value() { return this.getAttribute('value') || ''; } });
+    if (this.shadowRoot) return;
+    const root = field(this, `<slot name="label-content"></slot><spl-input id="${this.id}" label="${this.getAttribute('label') || ''}"></spl-input><div role="listbox"></div>`);
+    if (this.getAttribute('data-test') !== 'location-autocomplete') return;
+    this.place = null;
+    // The lookup: the places whose name the typed words start with, drawn a moment later, the switch to typing by hand last.
+    const input = root.querySelector('spl-input').shadowRoot.querySelector('input');
+    input.addEventListener('input', () => {
+      this.place = null;
+      setTimeout(() => {
+        const typed = input.value.trim().toLowerCase();
+        const found = Object.entries(PLACES).filter(([name]) => typed && (name.startsWith(typed) || typed.startsWith(name + ',') || typed === name)).map(([, place]) => place);
+        const box = root.querySelector('[role=listbox]');
+        box.innerHTML = found.map(([id, text]) => `<spl-select-option value="${id}"><div class="c-spl-truncate">${text}</div></spl-select-option>`).join('')
+          + '<spl-select-option value="goToManualLocationMode"><div>Cannot find your city? Click here to fill in manually</div></spl-select-option>';
+        for (const option of box.querySelectorAll('spl-select-option')) option.addEventListener('click', () => {
+          if (option.getAttribute('value') === 'goToManualLocationMode') return;
+          this.place = { id: option.getAttribute('value'), text: option.innerText.trim() };
+          input.value = this.place.text;
+          box.innerHTML = '';
+        });
+      }, 150);
+    });
+  } get value() { return this.getAttribute('data-test') === 'location-autocomplete' ? this.place : this.getAttribute('value') || ''; } });
   customElements.define('spl-phone-field', class extends HTMLElement { connectedCallback() {
     if (!this.shadowRoot) field(this, `<button aria-label="Country code" role="combobox">+1</button><spl-input id="${this.id}" type="tel"></spl-input>`);
   } });
   customElements.define('spl-dropzone', class extends HTMLElement { connectedCallback() {
-    if (!this.shadowRoot) field(this, `<div>Choose a file or drop it here</div><input type="file" id="dz-${this.getAttribute('data-test')}">`);
+    if (this.shadowRoot) return;
+    this.files = [];
+    const id = `dz-${this.getAttribute('data-test')}`;
+    const root = field(this, `<div class="c-spl-dropzone-wrapper" style="position:relative;width:300px;height:80px"><label for="${id}">Choose a file</label> or drop it here`
+      + `<input type="file" id="${id}" accept=".pdf, .doc, .docx" style="position:absolute;left:0;top:0;width:100%;height:100%;opacity:0"></div><ul></ul>`);
+    const input = root.querySelector('input');
+    input.addEventListener('change', () => {
+      this.files = Array.from(input.files).map(file => ({ fileName: file.name, attachmentType: 'RESUME', name: file.name }));
+      this.setAttribute('files', JSON.stringify(this.files));
+      root.querySelector('ul').innerHTML = this.files.map(file => `<li>${file.fileName}</li>`).join('');
+      input.value = '';
+    });
   } });
   customElements.define('spl-button', class extends HTMLElement { connectedCallback() {
     if (this.shadowRoot) return;
@@ -105,11 +142,13 @@
   document.querySelector('[data-test=footer-next]').addEventListener('press', () => {
     const value = id => document.querySelector('#' + id).shadowRoot.querySelector('input, textarea').value;
     const phone = document.querySelector('spl-phone-field').shadowRoot.querySelector('spl-input').shadowRoot.querySelector('input').value;
-    const resume = document.querySelector('[data-test=resume-upload]').shadowRoot.querySelector('input').files.length;
+    const resume = document.querySelector('[data-test=resume-upload]').files.length;
+    const city = document.querySelector('[data-test=location-autocomplete]').value;
     const missing = ['first-name-input', 'last-name-input', 'email-input', 'confirm-email-input'].filter(id => !value(id));
     if (!phone) missing.push('phone');
+    if (!city) missing.push('city');
     document.body.dataset.step1 = JSON.stringify({ first: value('first-name-input'), email: value('email-input'), confirm: value('confirm-email-input'),
-      phone, linkedin: value('linkedin-input'), resume, autofill: document.querySelector('[data-test=apply-with-resume-container]').shadowRoot.querySelector('input').files.length, missing });
+      phone, linkedin: value('linkedin-input'), city: city ? city.id : '', resume, autofill: document.querySelector('[data-test=apply-with-resume-container]').files.length, missing });
     if (missing.length) return;
     document.querySelector('#step-1').hidden = true;
     document.querySelector('#step-2').hidden = false;

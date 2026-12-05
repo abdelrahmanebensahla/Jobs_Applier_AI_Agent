@@ -1184,6 +1184,10 @@ async def _run_on_page(
     driver = driver_for(quick[1]) if quick else None
     report = await _first_fill(session, tools, client, model, brief, traced, guidance, page_rules, pictures, typed_limit, quick)
     traced.note(f"== finish_form: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
+    if report.status == "ready" and driver is not None and driver.submit and (own := await _control(session, driver.submit)):
+        # The agent may name a send control's host (SmartRecruiters' [data-test=footer-submit]): a click on it lands in the
+        # host's shadow root, and the browser server answers that it did not reach the element. The driver's names the button.
+        report = replace(report, submit_selector=own)
     if report.status != "ready" or not report.submit_selector:
         return _not_ready(report)
     if gate:
@@ -1231,9 +1235,11 @@ async def _first_fill(
     driver = driver_for(vendor)
     clock = CLOCK.get() or _Clock()
     whole: Filled | None = None
+    # The agent's work on a step of a form in steps that it ended with no send control: the code goes on to the next step.
+    agent: Report | None = None
     for step in range(max(1, driver.steps if driver else 1)):
         try:
-            filled = await quick_fill(session, client, model, brief, cv_file, typed_limit, known, driver.extra if driver else "")
+            filled = await quick_fill(session, client, model, brief, cv_file, typed_limit, known, driver.extra if driver else "", driver.pick if driver else "")
         except Exception as error:  # noqa: BLE001  The pass is a shortcut: when it fails, the agent fills the form as before.
             traced.note(f"== quick fill failed, the agent fills the form: {type(error).__name__}")
             filled = None
@@ -1264,7 +1270,18 @@ async def _first_fill(
                 named = [] if getattr(empty, "isError", True) else json.loads(tool_text(empty) or "[]")
                 whole.left.extend(str(label) for label in named if label)
         # A form in steps goes on to the next one by code while nothing required is left on this one.
-        if whole.left or driver is None or not driver.next or not (onward := await _control(session, driver.next)):
+        if driver is None or not driver.next:
+            break
+        if whole.left:
+            # What the pass left on this step goes to the agent, told to fill only that. It ends the step "ready" with no send
+            # control, as the send is on a later step: the code then takes the form on (Freshworks' city box, 2026-12-05).
+            report = await fill_form(session, tools, client, model, brief + whole.handover(), guidance, page_rules, pictures, typed_limit)
+            report = replace(report, steps=report.steps + 1 + (agent.steps if agent else 0), made_account=report.made_account or bool(agent and agent.made_account))
+            if report.status != "ready" or report.submit_selector or not (onward := await _control(session, driver.next)):
+                return report
+            agent, whole = report, replace(whole, left=[])
+            traced.note("== the agent finished this step: the next step by code")
+        elif not (onward := await _control(session, driver.next)):
             break
         step_before = await _control(session, driver.where) if driver.where else ""
         if getattr(await session.call_tool("browser_click", {"selector": onward}), "isError", True):
@@ -1273,10 +1290,12 @@ async def _first_fill(
         await _next_step(session, driver.where, step_before)
     assert whole is not None
     sure = vendor in SURE_VENDORS or (driver is not None and driver.sure)
+    earlier = f"{agent.summary}\n" if agent else ""
+    steps = 1 + (agent.steps if agent else 0)
     if not whole.left and sure and (selector := await (_control(session, driver.submit) if driver and driver.submit else submit_control(session))):
-        return Report("ready", whole.summary(), selector, steps=1)
+        return Report("ready", earlier + whole.summary(), selector, steps=steps, made_account=bool(agent and agent.made_account))
     report = await fill_form(session, tools, client, model, brief + whole.handover(), guidance, page_rules, pictures, typed_limit)
-    return replace(report, steps=report.steps + 1)
+    return replace(report, summary=earlier + report.summary, steps=report.steps + steps, made_account=report.made_account or bool(agent and agent.made_account))
 
 
 # How long a form in steps is given to draw its next step after the click; with a driver that tells its steps apart, how long

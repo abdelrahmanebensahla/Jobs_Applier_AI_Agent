@@ -43,6 +43,9 @@ class Driver:
     # A script giving what tells one step from the next (Workday's progress bar): after "next" is clicked, the next step is
     # waited for until it changes, since a step is saved before the next one is drawn.
     where: str = ""
+    # A script `(wanted, first) => selector` naming the option to click in a list the vendor draws in shadow roots, for a
+    # field its `extra` reads with `pick: true` (SmartRecruiters' city box); "" for the page-wide reading's own.
+    pick: str = ""
 
     def confirmed(self, url: str, text: str, form_shown: bool) -> str:
         """The evidence that the page confirms a sent application, or "" when code cannot tell."""
@@ -233,7 +236,14 @@ LEVER_FIELDS = (
 # spl-phone-field, spl-dropzone) whose controls sit in open shadow roots, out of reach of document.querySelectorAll. Each host
 # carries the question in its `label` attribute and `required` on itself; the control is reached with a selector that goes
 # through the host ("spl-input#email-input >> input"). The phone field takes the national number: the dial code is its own
-# list. The city box and the dropzone that autofills from a resume are left alone.
+# list. The dropzone that autofills from a resume is left alone.
+#
+# The city box (seen live on 2026-12-05) is an spl-autocomplete[data-test=location-autocomplete], label "City": its input is
+# typed into, and the places it looks up are drawn as spl-select-option hosts in its shadow root, each with the place's id as
+# `value` ("US_NJ_CITY_jersey_city"), last of them "goToManualLocationMode". Its `value` is the place object once one is
+# picked, null before. The resume dropzone's own input covers the box with opacity 0, so a click on its label lands on the
+# input and the browser server refuses it: the chooser is opened by its wrapper (.c-spl-dropzone-wrapper). A file taken is
+# listed in the host's `files` (its fileName) and the input is emptied, so the files are read there.
 #
 # Its last step, "Preliminary questions", was recorded on 2026-12-05 and its shadow roots read on the live page:
 # sr-screening-questions-form draws each question in its own shadow root, as the same components, with the question's words in
@@ -277,10 +287,16 @@ SMARTRECRUITERS_FIELDS = r"""(() => {
         const inner = host.shadowRoot.querySelector('spl-input');
         const control = inner && inner.shadowRoot && inner.shadowRoot.querySelector('input');
         if (control) fields.push({ kind: 'text', national: true, label: label || 'Phone number', selector: hostSelector(host) + ' >> input[type=tel]', required, now: control.value || '' });
+      } else if (tag === 'spl-autocomplete' && !within && host.getAttribute('data-test') === 'location-autocomplete' && shown(host)) {
+        const inner = host.shadowRoot.querySelector('spl-input');
+        const control = inner && inner.shadowRoot && inner.shadowRoot.querySelector('input');
+        if (control) fields.push({ kind: 'choice', pick: true, label: label || 'City', selector: '[data-test="location-autocomplete"] >> input', required, options: [], now: host.value ? control.value || 'picked' : '' });
       } else if (tag === 'spl-dropzone' && host.getAttribute('data-test') === 'resume-upload' && shown(host)) {
         const control = host.shadowRoot.querySelector('input[type=file]');
-        const named = /\.(pdf|docx?|txt|rtf|odt)\b/i.test(host.innerText || '') ? 'attached' : '';
-        if (control) fields.push({ kind: 'file', label: 'Resume', selector: hostSelector(host) + ' >> input[type=file]', required, opener: '', now: named || Array.from(control.files || []).map(f => f.name).join(', ') });
+        let listed = Array.isArray(host.files) ? host.files : [];
+        if (!listed.length) { try { listed = JSON.parse(host.getAttribute('files') || '[]'); } catch (e) { listed = []; } }
+        const named = (Array.isArray(listed) ? listed : []).map(f => f && (f.fileName || f.name)).filter(Boolean).join(', ');
+        if (control) fields.push({ kind: 'file', label: 'Resume', selector: '[data-test="resume-upload"] >> .c-spl-dropzone-wrapper', required, opener: '', now: named || Array.from(control.files || []).map(f => f.name).join(', ') });
       }
       walk(host.shadowRoot, within || (['spl-autocomplete', 'spl-phone-field'].includes(tag) ? tag : ''));
     }
@@ -297,6 +313,19 @@ SMARTRECRUITERS_NEXT = r"""(() => {
   if (!next) return '';
   return next.getAttribute('data-test') ? 'spl-button[data-test="' + next.getAttribute('data-test') + '"] >> button' : 'spl-button:has-text("Next") >> button';
 })()"""
+# The place the city box offers for the answer: the one whose words are the answer, else start with it or with its first
+# part ("Jersey City" of "Jersey City, NJ"), else the first offered; never the switch to typing the place by hand.
+SMARTRECRUITERS_PICK = r"""((wanted, first) => {
+  const box = document.querySelector('[data-test="location-autocomplete"]');
+  if (!box || !box.shadowRoot) return '';
+  const norm = t => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const options = Array.from(box.shadowRoot.querySelectorAll('spl-select-option[value]'))
+    .filter(o => o.getAttribute('value') !== 'goToManualLocationMode' && (o.offsetWidth || o.offsetHeight));
+  const want = norm(wanted), head = want.split(',')[0].trim();
+  const found = options.find(o => norm(o.innerText) === want) || options.find(o => norm(o.innerText).startsWith(want))
+    || (head && options.find(o => norm(o.innerText).startsWith(head))) || (first ? options[0] : null);
+  return found ? 'spl-select-option[value=' + JSON.stringify(found.getAttribute('value')) + ']' : '';
+})"""
 SMARTRECRUITERS_SUBMIT = r"""(() => {
   const host = document.querySelector('[data-test=footer-submit]');
   return host && (host.offsetWidth || host.offsetHeight) ? '[data-test=footer-submit] >> button' : '';
@@ -458,6 +487,7 @@ DRIVERS: dict[str, Driver] = {
         next=SMARTRECRUITERS_NEXT,
         submit=SMARTRECRUITERS_SUBMIT,
         steps=4,
+        pick=SMARTRECRUITERS_PICK,
     ),
     "lever": Driver(
         "lever",

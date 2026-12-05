@@ -160,6 +160,12 @@ PICK_OPTION = (
   return found ? cssPath(found) : '';
 })"""
 )
+# A click whose press and release both went out but landed on a node inside the element's shadow root: the browser server
+# counts only the element itself and the nodes of its own tree as the element, so a click on a web component's option is
+# answered with this though the page took it. It is accepted where a vendor's script named the option to click, and the
+# driver's `unfilled` reading checks afterwards that the question holds an answer.
+LANDED_INSIDE = "the action went out but did not reach the element"
+
 # How long a dropdown that looks its options up as one types (a city, a school) is waited for, in reads a quarter second apart.
 OPTION_READS = 10
 
@@ -384,12 +390,19 @@ def shorter(text: str, limit: int) -> str:
     return cut[: end + 1] if end > limit // 2 else cut.rsplit(" ", 1)[0]
 
 
-async def _fill_one(session: Any, item: dict[str, Any], value: str, cv_file: Path, typed_limit: int) -> tuple[str, int]:
-    """Fill one field; the value as filled ("" when nothing was), and the characters typed."""
+async def _fill_one(session: Any, item: dict[str, Any], value: str, cv_file: Path, typed_limit: int, pick: str = "") -> tuple[str, int]:
+    """Fill one field; the value as filled ("" when nothing was), and the characters typed. `pick` is a vendor's script that
+    names the option to click for a list drawn in shadow roots, used for a field read with `pick` set (drivers.py)."""
     kind, selector = item["kind"], item.get("selector", "")
 
     async def ok(name: str, arguments: dict[str, Any]) -> bool:
         return not getattr(await session.call_tool(name, arguments), "isError", True)
+
+    async def picked(found: str) -> bool:
+        if not (item.get("pick") and pick):
+            return await ok("browser_click", {"selector": found})
+        result = await session.call_tool("browser_click", {"selector": found})
+        return not getattr(result, "isError", True) or LANDED_INSIDE in _text(result)
 
     if kind in ("text", "textarea"):
         if item.get("national"):
@@ -435,12 +448,13 @@ async def _fill_one(session: Any, item: dict[str, Any], value: str, cv_file: Pat
         # A lookup may find nothing for the whole answer and the place for its first part: Greenhouse's city box offers nothing
         # for "Jersey City, NJ" and "Jersey City, New Jersey, United States" for "Jersey City". The first part is typed then.
         head = text.split(",", 1)[0].strip()
+        options_from = pick if item.get("pick") and pick else PICK_OPTION
         for typed in (text, head) if head and head != text else (text,):
             if typed != text and not await ok("browser_type", {"selector": selector, "text": typed}):
                 break
             for read in range(OPTION_READS):
-                found = await _json(session, f"{PICK_OPTION}({json.dumps(text)}, true)")
-                if found and await ok("browser_click", {"selector": found}):
+                found = await _json(session, f"{options_from}({json.dumps(text)}, true)")
+                if found and await picked(found):
                     return text, len(text) + (len(typed) if typed != text else 0)
                 if read < OPTION_READS - 1:
                     await asyncio.sleep(0.25)
@@ -504,7 +518,7 @@ def _settled(item: dict[str, Any]) -> bool:
 
 async def quick_fill(
     session: Any, client: Gateway, model: str, brief: str, cv_file: Path, typed_limit: int = 0, known: Known | None = None,
-    extra: str = "",
+    extra: str = "", pick: str = "",
 ) -> Filled | None:
     """Fill the open form in one pass (see the module); None when the page shows no field to fill.
 
@@ -544,7 +558,7 @@ async def quick_fill(
         value = answers.get(item["key"], "").strip()
         label = item.get("label") or item["key"]
         if value and not (item.get("now") and item["kind"] in ("text", "textarea", "select", "choice", "file", "date")):
-            done, typed = await _fill_one(session, item, value, cv_file, typed_limit)
+            done, typed = await _fill_one(session, item, value, cv_file, typed_limit, pick)
             filled.typed += typed
             if done:
                 filled.done.append((label, done))
