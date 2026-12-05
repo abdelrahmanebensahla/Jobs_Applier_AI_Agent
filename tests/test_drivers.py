@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from aihawk.apply import run_on_page
+from aihawk.apply import _invalid_fields, run_on_page
 from aihawk.database import Job
 from aihawk.drivers import DRIVERS, driver_for
 from aihawk.quickfill import read_fields
@@ -194,6 +194,40 @@ def test_greenhouse_confirms_by_its_address() -> None:
     greenhouse = DRIVERS["greenhouse"]
     assert greenhouse.confirmed("https://job-boards.greenhouse.io/acme/jobs/1/confirmation", "", form_shown=True)
     assert not greenhouse.confirmed("https://job-boards.greenhouse.io/acme/jobs/1", "Thank you for applying", form_shown=True)
+    # The words a live board showed once sent, with the form gone.
+    assert greenhouse.confirmed("https://job-boards.greenhouse.io/acme/jobs/1", "Thank you for your application!", form_shown=False)
+
+
+def test_greenhouse_names_the_required_questions_with_no_answer(cv_file: Path) -> None:
+    async def work(browser: Chromium, page: Any) -> Any:
+        before = await page.evaluate(DRIVERS["greenhouse"].unfilled)
+        await page.fill("#first_name", "Ada")
+        # Typed into the city box but no place picked: still no answer, which is what the live page refused.
+        await page.fill("#candidate-location", "Jersey City, NJ")
+        await page.set_input_files("#resume", str(cv_file))
+        return before, await page.evaluate(DRIVERS["greenhouse"].unfilled)
+
+    before, after = asyncio.run(on_form("greenhouse_live", work))
+    assert before == [
+        "First Name", "Last Name", "Email", "Location (City)", "Resume/CV",
+        "Will you now or in the future require sponsorship for a visa to remain in your current location?",
+        "Have you previously worked at or consulted for Acme?",
+    ]
+    assert "First Name" not in after and "Resume/CV" not in after and "Location (City)" in after
+
+
+def test_a_refused_greenhouse_send_names_the_fields_the_page_marked() -> None:
+    async def work(browser: Chromium, page: Any) -> Any:
+        await page.click("button[type=submit]")
+        return await _invalid_fields(browser)  # type: ignore[arg-type]
+
+    invalid = asyncio.run(on_form("greenhouse_live", work)).split("; ")
+    # The browser holds the send back at each dropdown's see-through required input, named after the dropdown beside it.
+    assert [field.split(" (Please")[0] for field in invalid] == [
+        "Location (City)",
+        "Will you now or in the future require sponsorship for a visa",
+        "Have you previously worked at or consulted for Acme?",
+    ]
 
 
 LEVER = {"years of support": "3-5", "language skill": "English (ENG)"}

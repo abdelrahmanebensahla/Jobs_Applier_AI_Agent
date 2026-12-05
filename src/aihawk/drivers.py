@@ -159,6 +159,42 @@ GREENHOUSE_FIELDS = (
 })()"""
 )
 
+# The required Greenhouse questions that show no answer, read from live forms on 2026-12-05. Each carries aria-required on
+# itself (a text box, a React Select combobox) or on its group (an upload, a set of boxes). A combobox holds an answer only
+# when its control shows a chosen value: the text typed into it is not one, and the city box clears what was typed when no
+# place was picked, which the page refused ("Please enter your location") after a send code had taken for done.
+GREENHOUSE_UNFILLED = r"""(() => {
+  const clean = t => String(t || '').replace(/[✱*]/g, '').replace(/\s+/g, ' ').trim();
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const nameOf = el => {
+    const by = el.getAttribute('aria-labelledby');
+    const text = (by && by.split(/\s+/).map(id => (document.getElementById(id) || {}).innerText || '').join(' '))
+      || (el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') || el.id;
+    return clean(text).slice(0, 120);
+  };
+  const empty = [];
+  for (const el of document.querySelectorAll('[aria-required=true]')) {
+    if (el.matches('[role=group]')) {
+      const file = el.querySelector('input[type=file]');
+      if (file) { if (!((file.files && file.files.length) || /\.(pdf|docx?|txt|rtf|odt)\b/i.test(el.innerText))) empty.push(nameOf(el)); }
+      else if (el.querySelector('input[type=checkbox], input[type=radio]') && !el.querySelector('input:checked')) empty.push(nameOf(el));
+      continue;
+    }
+    if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || !shown(el)) continue;
+    if (el.type === 'checkbox' || el.type === 'radio') {
+      if (!el.checked && !(el.name && document.querySelector('input[name="' + CSS.escape(el.name) + '"]:checked'))) empty.push(nameOf(el));
+      continue;
+    }
+    if (el.getAttribute('role') === 'combobox') {
+      const control = el.closest('[class*=control]');
+      if (!(control && control.querySelector('[class*=single-value], [class*=multi-value]'))) empty.push(nameOf(el));
+      continue;
+    }
+    if (!String(el.value || '').trim()) empty.push(nameOf(el));
+  }
+  return empty;
+})()"""
+
 # Lever's own markup, read from a live form (jobs.lever.co) on 2026-12-03. A custom question's title is a div of its own,
 # not a label, and its radio buttons and boxes sit in no fieldset: they read as "cards[<uuid>][field0]". Each control under an
 # application-question takes the title, and the red star after it marks it required.
@@ -261,9 +297,10 @@ DRIVERS: dict[str, Driver] = {
     "greenhouse": Driver(
         "greenhouse",
         extra=GREENHOUSE_FIELDS,
+        unfilled=GREENHOUSE_UNFILLED,
         sure=True,
         done_urls=(r"/confirmation$",),
-        done_texts=(r"thank(s| you) for applying", r"application has been (received|submitted)"),
+        done_texts=(r"thank(s| you) for (applying|your application)", r"application has been (received|submitted)"),
     ),
     "ashby": Driver(
         "ashby",
