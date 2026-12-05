@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import date
 from difflib import SequenceMatcher
 from typing import Any, Protocol
 
@@ -234,8 +235,13 @@ class Known:
             if own := self._answer("how_heard", "source", "how_did_you_hear"):
                 return answer(own)
             if listed:
-                return next((found for wanted in ("company website", "careers page", "career site", "company careers", "website") if (found := pick(options, wanted))), None)
+                return next((found for wanted in ("company website", "careers page", "career site", "careers site", "company careers", "website") if (found := pick(options, wanted))), None)
             return "Company careers site" if kind in ("text", "textarea") else None
+        if kind == "date":
+            # The date a self-identification form is signed on: today's.
+            return date.today().strftime("%m/%d/%Y") if re.fullmatch(r"(todays )?date|date signed|signed on|(signature )?date of signature|signature date", label) else None
+        if re.search(r"\b(phone|device) type\b|\bphone device\b", label) and listed:
+            return next((found for wanted in ("mobile", "cell") if (found := pick(options, wanted))), None)
         if kind not in ("text", "textarea", "choice", "select", "radio"):
             return None
         full, first, last = self._name()

@@ -34,6 +34,8 @@ STAGE = r"""(() => {
   const errors = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [role="alert"]'))
     .filter(shown).map((el) => el.innerText.trim()).filter(Boolean).join(' | ').slice(0, 400);
   const checked = !!(one('createAccountCheckbox') && one('createAccountCheckbox').checked);
+  // Some sites' Create Account form has no terms box (eBay's, recorded on 2026-12-05).
+  const box = !!one('createAccountCheckbox');
   let stage = 'unknown';
   if (shown(one('verificationCode'))) stage = 'verify';
   else if (shown(one('createAccountSubmitButton'))) stage = 'create';
@@ -42,7 +44,7 @@ STAGE = r"""(() => {
   else if (shown(one('applyManually'))) stage = 'start';
   else if (shown(one('bottom-navigation-next-button')) || shown(one('pageFooterNextButton'))) stage = 'form';
   else if (shown(one('adventureButton'))) stage = 'posting';
-  return {stage, errors, checked, url: location.href};
+  return {stage, errors, checked, box, url: location.href};
 })()"""
 WAY_IN = ("posting", "start", "options", "email", "create", "verify")
 
@@ -107,12 +109,14 @@ async def _page(session: Any) -> dict[str, Any]:
 
 
 async def _next(session: Any, before: dict[str, Any]) -> dict[str, Any]:
-    """The page once it differs from `before` (another page, a new error), or as it is when PAGE_WAIT_S is over."""
+    """The page once it differs from `before` (another page, a new error), or as it is when PAGE_WAIT_S is over. A page that
+    shows none of the way in's controls is one still drawing, waited past: once an account is made, Workday goes on by itself
+    to the form's first step, through a blank page and sometimes its sign-in page."""
     deadline = time.monotonic() + PAGE_WAIT_S
     while True:
         page = await _page(session)
         moved = (page["stage"], page.get("errors"), page.get("url")) != (before["stage"], before.get("errors"), before.get("url"))
-        if moved or time.monotonic() >= deadline:
+        if (moved and page["stage"] != "unknown") or time.monotonic() >= deadline:
             return page
         await asyncio.sleep(PAGE_POLL_S)
 
@@ -163,7 +167,8 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
         stage, errors = page["stage"], page.get("errors", "")
         if sent_create:
             sent_create = False
-            made = made or (stage in ("verify", "form", "email") and not errors)
+            # Made when Workday moves on with no error: to the code it mailed, to its sign-in page, or straight to the form.
+            made = made or (stage in ("verify", "form", "email", "options") and not errors)
         if stage == "form":
             return SignIn(True, made, steps=steps)
         if stage == "posting":
@@ -198,7 +203,7 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
                 await act("browser_type", {"selector": _control("email"), "text": account.email})
                 await act("browser_type", {"selector": _control("password"), "text": account.password})
                 await act("browser_type", {"selector": _control("verifyPassword"), "text": account.password})
-                if not page.get("checked"):
+                if page.get("box", True) and not page.get("checked"):
                     await act("browser_click", {"selector": _control("createAccountCheckbox")})
                 await act("browser_click", {"selector": _control("createAccountSubmitButton")})
                 created = sent_create = True

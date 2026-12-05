@@ -40,6 +40,9 @@ class Driver:
     next: str = ""
     submit: str = ""
     steps: int = 1
+    # A script giving what tells one step from the next (Workday's progress bar): after "next" is clicked, the next step is
+    # waited for until it changes, since a step is saved before the next one is drawn.
+    where: str = ""
 
     def confirmed(self, url: str, text: str, form_shown: bool) -> str:
         """The evidence that the page confirms a sent application, or "" when code cannot tell."""
@@ -241,7 +244,124 @@ SMARTRECRUITERS_SUBMIT = r"""(() => {
   return host && (host.offsetWidth || host.offsetHeight) ? '[data-test=footer-submit] >> button' : '';
 })()"""
 
+# Workday's application steps, as recorded on a live application (eBay's, 2026-12-05, sent by the person by hand): "My
+# Information", "My Experience", "Application Questions", "Voluntary Disclosures", "Self Identify", "Review". Every question
+# sits in a box whose data-automation-id starts "formField-", titled by its label, a star in an <abbr> when it is required.
+# What it holds is one of:
+# - a button with aria-haspopup=listbox, showing "Select One" or the option chosen: opened, it draws [role=option] items;
+# - a search list (multiselectInputContainer): an input searched on Enter, the choices kept as pills (selectedItem, which
+#   carry role=option too);
+# - a date as boxes for its month, day and year (dateSectionMonth-input...), the value shown beside each (…-display);
+# - a group of boxes (the disability form's three), a single box (the terms), text inputs and text areas;
+# - a file upload: a hidden input, opened by the "Select files" button, the uploaded names listed under it.
+# Each box is read here as one field, and what the page-wide reading took from it is dropped.
+WORKDAY_FIELDS = (
+    "(() => {"
+    + CSS_PATH
+    + r"""
+  const clean = t => String(t || '').replace(/[✱*]/g, '').replace(/\s+/g, ' ').trim();
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const typeOf = el => (el.type || '').toLowerCase();
+  const fields = [];
+  const drop = el => {
+    const target = ['checkbox', 'radio'].includes(typeOf(el)) && !shown(el) ? ((el.labels && el.labels[0]) || el) : el;
+    fields.push({ patch: true, drop: true, selector: cssPath(target) }, { patch: true, drop: true, option: cssPath(target) });
+  };
+  const optionOf = el => ({ label: clean((el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') || el.value),
+    selector: cssPath(shown(el) ? el : (el.labels && el.labels[0]) || el), checked: el.checked });
+  for (const box of document.querySelectorAll('[data-automation-id^="formField-"]')) {
+    const controls = Array.from(box.querySelectorAll('input, select, textarea'));
+    // Dropped even where the box is not shown: the page-wide reading takes a file input whether it shows or not.
+    controls.forEach(drop);
+    if (!shown(box) || (box.parentElement && box.parentElement.closest('[data-automation-id^="formField-"]'))) continue;
+    const title = box.querySelector('label, legend');
+    const raw = title ? title.innerText : '';
+    const named = clean(raw).slice(0, 200);
+    const key = (box.getAttribute('data-fkit-id') || '') + ' ' + (box.getAttribute('data-automation-id') || '');
+    const required = /[*✱]\s*$/.test(String(raw).trim()) || !!(title && title.querySelector('abbr'))
+      || controls.some(el => el.required || el.getAttribute('aria-required') === 'true');
+    const menu = box.querySelector('button[aria-haspopup=listbox]');
+    const search = box.querySelector('[data-automation-id=multiselectInputContainer] input');
+    const parts = {};
+    for (const el of box.querySelectorAll('input[data-automation-id^=dateSection]')) {
+      const which = (String(el.getAttribute('data-automation-id')).match(/^dateSection(Month|Day|Year)-input$/) || [])[1];
+      if (which) parts[which.toLowerCase()] = cssPath(el);
+    }
+    const order = ['month', 'day', 'year'].filter(part => parts[part]);
+    const ticks = controls.filter(el => typeOf(el) === 'checkbox');
+    const radios = controls.filter(el => typeOf(el) === 'radio');
+    const file = box.querySelector('input[type=file]');
+    if (menu) {
+      const now = clean(menu.innerText);
+      fields.push({ kind: 'choice', menu: true, label: named, selector: cssPath(menu), options: [],
+        required: required || /\brequired$/i.test(menu.getAttribute('aria-label') || ''), now: /^select one$/i.test(now) ? '' : now });
+    } else if (search) {
+      const pills = Array.from(box.querySelectorAll('[data-automation-id=selectedItem]')).map(el => clean(el.innerText)).filter(Boolean);
+      fields.push({ kind: 'choice', search: true, label: named, selector: cssPath(search), required, options: [], now: pills.join(' | ') });
+    } else if (order.length) {
+      const showing = order.map(part => clean((box.querySelector('[data-automation-id=dateSection' + part[0].toUpperCase() + part.slice(1) + '-display]') || {}).innerText));
+      fields.push({ kind: 'date', label: named, selector: parts[order[0]], parts, required,
+        format: order.map(part => ({ month: 'MM', day: 'DD', year: 'YYYY' })[part]).join('/'),
+        now: showing.every(text => /^\d+$/.test(text)) ? showing.join('/') : '' });
+    } else if (file) {
+      const names = Array.from(box.querySelectorAll('[data-automation-id=file-upload-item-name]')).map(el => clean(el.innerText)).filter(Boolean);
+      const opener = box.querySelector('[data-automation-id=select-files]');
+      fields.push({ kind: 'file', label: /resume|\bcv\b/i.test(key + ' ' + named) ? 'Resume/CV' : named, selector: cssPath(file),
+        opener: opener ? cssPath(opener) : '', required, now: names.join(', ') });
+    } else if (ticks.length > 1 || radios.length) {
+      const options = (ticks.length > 1 ? ticks : radios).map(optionOf);
+      // The disability form asks "Please check one of the boxes below": its key says what the boxes are about.
+      const label = /disabilit/i.test(key) && !/disabilit/i.test(named) ? 'Disability status: ' + named : named;
+      fields.push({ kind: ticks.length > 1 ? 'checkboxes' : 'radio', label, selector: '', required, options,
+        now: options.filter(option => option.checked).map(option => option.label).join(' | ') });
+    } else if (ticks.length === 1) {
+      const option = optionOf(ticks[0]);
+      fields.push({ kind: 'checkbox', label: named || option.label, selector: option.selector, required, now: ticks[0].checked ? 'yes' : '' });
+    } else {
+      for (const el of controls) {
+        if (!shown(el) || ['hidden', 'submit', 'button', 'file', 'checkbox', 'radio'].includes(typeOf(el)) || el.getAttribute('data-automation-id') === 'beecatcher') continue;
+        const own = clean((el.labels && el.labels[0] && el.labels[0].innerText) || '') || named;
+        // The phone number goes without its dial code, which is a list of its own ("Country Phone Code").
+        fields.push({ kind: el.tagName === 'TEXTAREA' ? 'textarea' : 'text', label: own.slice(0, 200), selector: cssPath(el), now: el.value || '',
+          required: required || el.required || el.getAttribute('aria-required') === 'true', national: /phoneNumber$/.test(el.id) });
+      }
+    }
+  }
+  return fields;
+})()"""
+)
+
+# The footer's button: "Save and Continue" on every step but the last, "Submit" on Review.
+WORKDAY_FOOTER = r"""((sends) => {
+  for (const id of ['pageFooterNextButton', 'bottom-navigation-next-button']) {
+    const el = document.querySelector('[data-automation-id="' + id + '"]');
+    if (el && (el.offsetWidth || el.offsetHeight) && /submit/i.test(el.innerText || '') === sends) return '[data-automation-id="' + id + '"]';
+  }
+  return '';
+})"""
+WORKDAY_NEXT = WORKDAY_FOOTER + "(false)"
+WORKDAY_SUBMIT = WORKDAY_FOOTER + "(true)"
+# The step showing: the progress bar's active item ("current step 2 of 6 My Experience").
+WORKDAY_STEP = r"""(() => {
+  const step = document.querySelector('[data-automation-id=progressBarActiveStep]');
+  return step ? step.innerText.replace(/\s+/g, ' ').trim() : '';
+})()"""
+
 DRIVERS: dict[str, Driver] = {
+    # Sure: each step is checked by Workday itself on "Save and Continue", which does not move while a required question is
+    # empty; one that does not move goes to the agent. Once sent, Candidate Home opens at /jobTasks/completed/application
+    # over a dialog titled "Application Submitted".
+    "workday": Driver(
+        "workday",
+        extra=WORKDAY_FIELDS,
+        sure=True,
+        next=WORKDAY_NEXT,
+        submit=WORKDAY_SUBMIT,
+        steps=8,
+        where=WORKDAY_STEP,
+        done_urls=(r"/jobTasks/completed/application$",),
+        done_texts=(r"application submitted", r"thank(s| you) for applying"),
+    ),
     # Not sure: the steps after the first ("Preliminary questions") have not been read from a live form yet, so the agent looks
     # at the last step with every earlier one done.
     "smartrecruiters": Driver(

@@ -25,7 +25,7 @@ from aihawk.llm import SPEND, Gateway, structured
 from aihawk.text import plain_dashes
 
 # The vendors whose forms are one page of plain fields, or close to it, where one pass fills most of the form.
-QUICK_VENDORS = frozenset({"greenhouse", "lever", "ashby", "workable", "smartrecruiters"})
+QUICK_VENDORS = frozenset({"greenhouse", "lever", "ashby", "workable", "smartrecruiters", "workday"})
 # Of those, the ones whose every question is a field the pass reads, so that a form with nothing left is done.
 SURE_VENDORS = frozenset({"greenhouse", "lever"})
 # The most fields asked about in one call; a longer form is the agent's.
@@ -133,7 +133,8 @@ FORM_FIELDS = (
 )
 
 # The options a custom dropdown shows once it is open.
-OPEN_OPTIONS = r"""(() => Array.from(document.querySelectorAll('[role=option]'))
+# A chosen item shown as a pill (Workday's selectedItem) carries role=option too, and is not an option to pick.
+OPEN_OPTIONS = r"""(() => Array.from(document.querySelectorAll('[role=option]:not([data-automation-id=selectedItem])'))
   .filter(el => el.offsetWidth || el.offsetHeight)
   .map(el => String(el.innerText || '').replace(/\s+/g, ' ').trim())
   .filter(Boolean).slice(0, 60))()"""
@@ -146,7 +147,7 @@ PICK_OPTION = (
     + CSS_PATH
     + r"""
   const norm = t => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  const options = Array.from(document.querySelectorAll('[role=option]')).filter(el => el.offsetWidth || el.offsetHeight);
+  const options = Array.from(document.querySelectorAll('[role=option]:not([data-automation-id=selectedItem])')).filter(el => el.offsetWidth || el.offsetHeight);
   const want = norm(wanted);
   const head = want.split(',')[0].trim();
   const found = options.find(o => norm(o.innerText) === want) || options.find(o => norm(o.innerText).startsWith(want))
@@ -187,6 +188,7 @@ unless the form cannot be sent (below).
   options that apply, separated by " | ". A single "checkbox" is "yes" to tick it (a consent or terms box the form requires)
   or left out. A "choice" with no options listed is answered with the words to type into it, which pick the option.
 - A "file" field is answered "resume" for the CV or resume field, and left out otherwise unless it is required.
+- A "date" field is answered as its "format" says (MM/DD/YYYY or MM/YYYY), in digits.
 - Gender, ethnicity, veteran and disability questions get the "prefer not to say" or "decline" option unless the answers
   text gives one.
 - Work authorization, visas and sponsorship are answered only from the answers (work_authorization, needs_sponsorship),
@@ -325,6 +327,8 @@ def _asked(fields: list[dict[str, Any]], known: Known | None = None) -> str:
         options = [option["label"] if isinstance(option, dict) else option for option in item.get("options") or []]
         if options:
             entry["options"] = options
+        if item.get("format"):
+            entry["format"] = item["format"]
         if item.get("now"):
             entry["now"] = item["now"]
         if known and (earlier := known.drafts(item)):
@@ -382,10 +386,24 @@ async def _fill_one(session: Any, item: dict[str, Any], value: str, cv_file: Pat
         if value.strip().casefold() not in ("yes", "true", "checked", "ticked"):
             return "", 0
         return ("ticked", 0) if item.get("now") or await ok("browser_click", {"selector": selector}) else ("", 0)
+    if kind == "date":
+        return await _fill_date(session, item, value)
+    if kind == "choice" and item.get("menu"):
+        return await _pick_from_menu(session, item, value)
     if kind == "choice":
         options = item.get("options") or []
         text = str(_match(options, value) or value) if options else value
         if not (await ok("browser_click", {"selector": selector}) and await ok("browser_type", {"selector": selector, "text": text})):
+            return "", 0
+        if item.get("search"):
+            # A list that searches on Enter (Workday's prompts): the results are drawn after it, and the best is first.
+            await ok("browser_press_key", {"key": "Enter"})
+            for read in range(OPTION_READS):
+                found = await _json(session, f"{PICK_OPTION}({json.dumps(text)}, {json.dumps(read == OPTION_READS - 1)})")
+                if found and await ok("browser_click", {"selector": found}):
+                    return text, len(text)
+                await asyncio.sleep(0.25)
+            await ok("browser_press_key", {"key": "Escape"})
             return "", 0
         # The option is clicked when one shows that names the answer: a list that looks its options up as one types (a city)
         # draws them a moment later, and Enter before then picks nothing. With none shown, Enter picks what the list offers.
@@ -405,9 +423,52 @@ async def _fill_one(session: Any, item: dict[str, Any], value: str, cv_file: Pat
     return "", 0
 
 
+async def _pick_from_menu(session: Any, item: dict[str, Any], value: str) -> tuple[str, int]:
+    """A button that opens a list of options (Workday's "Select One"): opened, and the option that names `value` clicked."""
+    options = item.get("options") or []
+    text = str(_match(options, value) or value) if options else value
+    if getattr(await session.call_tool("browser_click", {"selector": item["selector"]}), "isError", True):
+        return "", 0
+    for read in range(OPTION_READS):
+        found = await _json(session, f"{PICK_OPTION}({json.dumps(text)}, false)")
+        if found and not getattr(await session.call_tool("browser_click", {"selector": found}), "isError", True):
+            return text, 0
+        await asyncio.sleep(0.25)
+    await session.call_tool("browser_press_key", {"key": "Escape"})
+    return "", 0
+
+
+def date_parts(value: str) -> dict[str, str]:
+    """A date as written (MM/DD/YYYY, MM/YYYY, YYYY-MM-DD or YYYY-MM) by its month, day and year, zero-padded; {} when it is
+    none of those."""
+    text = value.strip()
+    if found := re.fullmatch(r"(\d{4})-(\d{1,2})(?:-(\d{1,2}))?", text):
+        year, month, day = found.groups()
+    elif found := re.fullmatch(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})", text):
+        month, day, year = found.groups()
+    elif found := re.fullmatch(r"(\d{1,2})[/.-](\d{4})", text):
+        (month, year), day = found.groups(), None
+    else:
+        return {}
+    if not 1 <= int(month) <= 12 or (day and not 1 <= int(day) <= 31):
+        return {}
+    return {"month": f"{int(month):02d}", "year": year} | ({"day": f"{int(day):02d}"} if day else {})
+
+
+async def _fill_date(session: Any, item: dict[str, Any], value: str) -> tuple[str, int]:
+    """A date drawn as a box for each of its month, day and year (Workday's): each typed into its own box."""
+    parts, wanted = item.get("parts") or {}, date_parts(value)
+    if not parts or not all(name in wanted for name in parts):
+        return "", 0
+    for name in ("month", "day", "year"):
+        if name in parts and getattr(await session.call_tool("browser_type", {"selector": parts[name], "text": wanted[name]}), "isError", True):
+            return "", 0
+    return "/".join(wanted[name] for name in ("month", "day", "year") if name in parts), 0
+
+
 def _settled(item: dict[str, Any]) -> bool:
     """A field the page has filled already, which is left as it is."""
-    return bool(item.get("now")) and item["kind"] in ("text", "textarea", "select", "choice", "file", "radio", "checkboxes", "checkbox")
+    return bool(item.get("now")) and item["kind"] in ("text", "textarea", "select", "choice", "file", "radio", "checkboxes", "checkbox", "date")
 
 
 async def quick_fill(
@@ -451,7 +512,7 @@ async def quick_fill(
     for item in fields:
         value = answers.get(item["key"], "").strip()
         label = item.get("label") or item["key"]
-        if value and not (item.get("now") and item["kind"] in ("text", "textarea", "select", "choice", "file")):
+        if value and not (item.get("now") and item["kind"] in ("text", "textarea", "select", "choice", "file", "date")):
             done, typed = await _fill_one(session, item, value, cv_file, typed_limit)
             filled.typed += typed
             if done:

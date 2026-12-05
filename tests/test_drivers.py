@@ -146,7 +146,7 @@ def test_confirmation_by_code_needs_the_form_gone_or_the_address() -> None:
     # The same words with the send control still shown prove nothing: the model reads that page.
     assert not ashby.confirmed("https://jobs.ashbyhq.com/acme/1/application", words, form_shown=True)
     assert not ashby.confirmed("https://jobs.ashbyhq.com/acme/1/application", "Please fill in the required fields", form_shown=False)
-    assert driver_for("workday") is None
+    assert driver_for("oracle") is None
 
 
 GREENHOUSE = {"previously worked at": "No", "location (city)": "Jersey City, NJ"}
