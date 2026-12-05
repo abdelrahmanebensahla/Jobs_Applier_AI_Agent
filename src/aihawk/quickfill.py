@@ -58,6 +58,9 @@ FORM_FIELDS = (
   const clean = t => String(t || '').replace(/[\u2731*]/g, '').replace(/\s+/g, ' ').trim();
   const starred = t => /[*\u2731]\s*$/.test(String(t || '').trim());
   const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  // A pointer can aim at it: a "visually hidden" file input (1px, clipped) is shown to the page but not to a person, and the
+  // browser server refuses to click it; the button beside it that opens the chooser is the way in (Greenhouse's "Attach").
+  const aimable = el => { const box = el.getBoundingClientRect(); return box.width > 2 && box.height > 2 && getComputedStyle(el).visibility !== 'hidden'; };
   const rawLabel = el => {
     let text = (el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') || '';
     const by = el.getAttribute('aria-labelledby');
@@ -111,7 +114,7 @@ FORM_FIELDS = (
       continue;
     }
     const base = { label: labelOf(el), selector: cssPath(el), required: required(el) };
-    if (type === 'file') { fields.push({ ...base, kind: 'file', opener: shown(el) ? '' : opener(el), now: Array.from(el.files || []).map(f => f.name).join(', ') }); continue; }
+    if (type === 'file') { fields.push({ ...base, kind: 'file', opener: aimable(el) ? '' : opener(el), now: Array.from(el.files || []).map(f => f.name).join(', ') }); continue; }
     if (el.tagName === 'SELECT') {
       const options = Array.from(el.options).filter(o => o.value !== '' && !o.disabled).map(o => clean(o.text));
       const chosen = el.selectedIndex >= 0 && el.options[el.selectedIndex].value !== '' ? clean(el.options[el.selectedIndex].text) : '';
@@ -389,12 +392,18 @@ async def _fill_one(session: Any, item: dict[str, Any], value: str, cv_file: Pat
             return "", 0
         # The option is clicked when one shows that names the answer: a list that looks its options up as one types (a city)
         # draws them a moment later, and Enter before then picks nothing. With none shown, Enter picks what the list offers.
-        for read in range(OPTION_READS):
-            found = await _json(session, f"{PICK_OPTION}({json.dumps(text)}, true)")
-            if found and await ok("browser_click", {"selector": found}):
-                return text, len(text)
-            if read < OPTION_READS - 1:
-                await asyncio.sleep(0.25)
+        # A lookup may find nothing for the whole answer and the place for its first part: Greenhouse's city box offers nothing
+        # for "Jersey City, NJ" and "Jersey City, New Jersey, United States" for "Jersey City". The first part is typed then.
+        head = text.split(",", 1)[0].strip()
+        for typed in (text, head) if head and head != text else (text,):
+            if typed != text and not await ok("browser_type", {"selector": selector, "text": typed}):
+                break
+            for read in range(OPTION_READS):
+                found = await _json(session, f"{PICK_OPTION}({json.dumps(text)}, true)")
+                if found and await ok("browser_click", {"selector": found}):
+                    return text, len(text) + (len(typed) if typed != text else 0)
+                if read < OPTION_READS - 1:
+                    await asyncio.sleep(0.25)
         return (text, len(text)) if await ok("browser_press_key", {"key": "Enter"}) else ("", 0)
     if kind == "file":
         if "resume" not in value.casefold() and "cv" not in value.casefold():

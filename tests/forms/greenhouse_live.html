@@ -55,7 +55,9 @@
     const open = () => {
       close();
       const typed = input.value.split(',')[0].trim().toLowerCase();
-      const list = fixed ? fixed.filter(o => o.toLowerCase().includes(typed)) : (typed ? PLACES.filter(p => p.toLowerCase().startsWith(typed.split(' ')[0])) : []);
+      // The live city lookup finds nothing for "Jersey City, NJ" and the place for "Jersey City": what was typed starts the place's name.
+      const whole = input.value.trim().toLowerCase();
+      const list = fixed ? fixed.filter(o => o.toLowerCase().includes(typed)) : (whole ? PLACES.filter(p => p.toLowerCase().startsWith(whole)) : []);
       menu = document.createElement('div');
       menu.setAttribute('role', 'listbox');
       list.forEach((o, i) => {
@@ -83,6 +85,13 @@
     if (!document.querySelector('#resume').files.length) missing.push('resume');
     document.querySelectorAll('.select').forEach(f => { if (f.querySelector('[aria-required=true]') && !f.dataset.picked) missing.push(f.querySelector('[role=combobox]').id); });
     document.body.dataset.missing = missing.join(',');
+    // As the live form does: each field held back is marked invalid, with its error under it, and the page stays where it is.
+    for (const id of missing) {
+      const el = document.getElementById(id);
+      el.setAttribute('aria-invalid', 'true');
+      el.setAttribute('aria-errormessage', id + '-error');
+      if (!document.getElementById(id + '-error')) el.insertAdjacentHTML('afterend', '<p id="' + id + '-error" class="helper-text--error">This field is required.</p>');
+    }
     if (missing.length) return;
     document.body.dataset.sent = '1';
     document.body.dataset.picked = JSON.stringify(Array.from(document.querySelectorAll('.select')).map(f => f.dataset.picked || ''));

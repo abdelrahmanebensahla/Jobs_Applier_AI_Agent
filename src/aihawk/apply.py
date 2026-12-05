@@ -785,16 +785,42 @@ async def _read_result(
 _SHOWN = "(() => {{ const el = document.querySelector({selector}); return !!(el && (el.offsetWidth || el.offsetHeight)); }})()"
 
 
-# The fields a browser's own validation holds back, with the label a person reads and the message it gives. A form that failed to
-# send for this stays as it was and says nothing in its text, which the page's text alone cannot tell from a send in progress.
-INVALID_FIELDS = """(() => Array.from(document.querySelectorAll(':invalid'))
-  .filter(el => !['FORM', 'FIELDSET'].includes(el.tagName))
-  .slice(0, 6)
-  .map(el => {
-    const label = (el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') || el.placeholder || el.name || el.id;
-    const name = String(label).replace(/\\u2731/g, '').replace(/\\s+/g, ' ').trim().slice(0, 60);
-    return name + ' (' + String(el.validationMessage).replace(/\\s+/g, ' ').trim().slice(0, 80) + ')';
-  }))()"""
+# The fields a browser's own validation holds back, with the label a person reads and the message it gives, and the fields a
+# page's own script marks invalid (aria-invalid, as Greenhouse's React form does) with the error it shows beside them. A form
+# that failed to send for this stays where it was, and its text alone cannot tell it from a send in progress.
+INVALID_FIELDS = r"""(() => {
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const nameOf = el => {
+    const by = el.getAttribute('aria-labelledby');
+    return (by && by.split(/\s+/).map(id => (document.getElementById(id) || {}).innerText || '').join(' '))
+      || (el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') || el.placeholder || el.name || el.id;
+  };
+  // React Select's see-through required input has no name of its own: it takes the name of the combobox beside it.
+  const near = el => {
+    for (let node = el.parentElement, depth = 0; node && depth < 4; node = node.parentElement, depth++) {
+      const other = node.querySelector('[role=combobox], label');
+      if (other && other !== el) return other.tagName === 'LABEL' ? other.innerText : nameOf(other);
+    }
+    return '';
+  };
+  const said = el => el.validationMessage || (document.getElementById(el.getAttribute('aria-errormessage') || '') || {}).innerText || 'marked invalid';
+  const seen = new Set();
+  const marked = Array.from(document.querySelectorAll('[aria-invalid=true]')).filter(shown);
+  return Array.from(document.querySelectorAll(':invalid')).concat(marked)
+    .filter(el => !['FORM', 'FIELDSET'].includes(el.tagName))
+    .map(el => [String(nameOf(el) || near(el)).replace(/[\u2731*]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60), el])
+    .filter(([name]) => !seen.has(name) && seen.add(name))
+    .slice(0, 6)
+    .map(([name, el]) => name + ' (' + String(said(el)).replace(/\s+/g, ' ').trim().slice(0, 80) + ')');
+})()"""
+
+
+async def _control_shown(session: Browser, selector: str) -> bool:
+    """Whether the send control is on the page and shown; False when the page cannot say."""
+    with suppress(Exception):
+        shown = await session.call_tool("browser_evaluate", {"expression": _SHOWN.format(selector=json.dumps(selector))})
+        return not getattr(shown, "isError", True) and tool_text(shown).strip() == "true"
+    return False
 
 
 async def _invalid_fields(session: Browser) -> str:
@@ -853,7 +879,11 @@ async def submit_and_verify(
         # On Breezy a hidden button was the one the selector found: the form was filled and nothing left it.
         return Outcome("blocked", f"{summary}\nThe send control was never clicked, so nothing was sent.", proof, reason=NEVER_CLICKED)
     # The page stayed as it was through the whole wait, so it was not sending: if its own validation holds fields back, that is why.
-    if verdict["outcome"] == "unknown" and page == clicked_on and (invalid := await _invalid_fields(session)):
+    # A page that shows its errors beside the fields has changed its text but not its address, and still shows the send control.
+    stayed = page == clicked_on or (
+        page is not None and clicked_on is not None and page.get("url") == clicked_on.get("url") and await _control_shown(session, selector)
+    )
+    if verdict["outcome"] == "unknown" and stayed and (invalid := await _invalid_fields(session)):
         return Outcome("refused", f"the form refused it: {invalid}", proof, reason=REFUSED_BY_FORM, invalid=invalid)
     # It was clicked and may have gone: this must never be retried as if it had not.
     return Outcome("unconfirmed", f"{summary}\nClicked, not confirmed by the page: {verdict['evidence']}", proof=proof)

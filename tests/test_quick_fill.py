@@ -74,7 +74,9 @@ class Chromium:
             if name == "browser_upload_files":
                 element = page.locator(arguments["selector"])
                 if await element.evaluate("el => el.tagName === 'INPUT' && el.type === 'file'"):
-                    if not await element.is_visible():
+                    # As the browser server does: an input no pointer can aim at (hidden, or a 1px "visually hidden" one) refuses.
+                    box = await element.bounding_box()
+                    if not await element.is_visible() or not box or box["width"] <= 2 or box["height"] <= 2:
                         return self.said("This file input is hidden and refuses the file: pass the button that opens it.", True)
                     await element.set_input_files(arguments["paths"])
                 else:
