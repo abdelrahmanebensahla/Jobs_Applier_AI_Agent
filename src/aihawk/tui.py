@@ -736,7 +736,8 @@ class AIHawk(App[None]):
             self.session.telemetry.step("jobs_ready", chunks=done)
             self.query_one(Said).say("All the jobs are here.", again=True)
             self.session.bring_engine()
-        else:
+        elif not self.session.library.complete():
+            # Once all the jobs are here, the scoring says its own progress: a late chunk must not cover "No jobs found".
             self.show_progress()
 
     def bytes_came(self, done: int, total: int) -> None:
