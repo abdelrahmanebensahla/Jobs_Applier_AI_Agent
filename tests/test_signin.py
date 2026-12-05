@@ -26,7 +26,13 @@ def _result(text: str = "", error: bool = False) -> SimpleNamespace:
 class FakeWorkday:
     """Workday's way in as a little state machine, read through the same script the code runs on a real page."""
 
-    def __init__(self, accounts: dict[str, str] | None = None, code: str = "424242", stage: str = "start", verify: bool = True) -> None:
+    def __init__(
+        self, accounts: dict[str, str] | None = None, code: str = "424242", stage: str = "start", verify: bool = True, box: bool = True,
+        after_create: str = "", blank: int = 0,
+    ) -> None:
+        # `box`: whether the Create Account form has a terms box; `after_create`: where a made account goes when it is not to
+        # a code (the form itself, or the sign-in page); `blank`: how many reads a page is blank for, after each click.
+        self.box, self.after_create, self.blank, self.blank_left = box, after_create, blank, 0
         self.accounts = dict(accounts or {})
         self.verified: set[str] = set(self.accounts)
         self.code, self.stage, self.verify, self.errors = code, stage, verify, ""
@@ -37,12 +43,19 @@ class FakeWorkday:
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> SimpleNamespace:
         self.calls.append((name, arguments))
         if name == "browser_evaluate":
-            return _result(json.dumps({"stage": self.stage, "errors": self.errors, "checked": self.checked, "url": f"https://acme.wd1.myworkdayjobs.com/{self.stage}"}))
+            if self.blank_left:
+                self.blank_left -= 1
+                return _result(json.dumps({"stage": "unknown", "errors": "", "checked": False, "box": False, "url": "https://acme.wd1.myworkdayjobs.com/loading"}))
+            return _result(json.dumps({"stage": self.stage, "errors": self.errors, "checked": self.checked, "box": self.box, "url": f"https://acme.wd1.myworkdayjobs.com/{self.stage}"}))
         if name == "browser_type":
             self.fields[arguments["selector"].split('"')[1]] = arguments["text"]
             return _result("typed")
         if name == "browser_click":
-            self.click(arguments["selector"].split('"')[1])
+            control = arguments["selector"].split('"')[1]
+            if control == "createAccountCheckbox" and not self.box:
+                return _result("No element matches the selector", error=True)
+            self.click(control)
+            self.blank_left = self.blank
             return _result("clicked")
         return _result()
 
@@ -79,12 +92,16 @@ class FakeWorkday:
         elif control == "createAccountSubmitButton":
             if email in self.accounts:
                 self.go("create", "An account with this email address already exists. Sign in instead.")
-            elif not self.checked or self.fields.get("password") != self.fields.get("verifyPassword"):
+            elif (self.box and not self.checked) or self.fields.get("password") != self.fields.get("verifyPassword"):
                 self.go("create", "You must agree to the Terms and Conditions.")
             else:
                 self.accounts[email] = self.fields["password"]
                 self.email = email
-                self.signed_in(email)
+                if self.after_create:
+                    self.verified.add(email)
+                    self.go(self.after_create)
+                else:
+                    self.signed_in(email)
         elif control == "verifyButton":
             if self.fields.get("verificationCode") == self.code:
                 self.verified.add(self.email if hasattr(self, "email") else email)
@@ -125,6 +142,23 @@ def test_a_new_account_is_made_verified_with_the_mailed_code_and_left_on_the_for
     assert clicks.count('[data-automation-id="createAccountCheckbox"]') == 1
     assert not any("beecatcher" in json.dumps(arguments) for _, arguments in page.calls)
     assert done.steps <= 12
+
+
+def test_a_new_account_goes_on_to_the_form_by_itself_and_nothing_more_is_clicked() -> None:
+    # As recorded on a live site: no terms box, and once the account is made Workday opens the form's first step itself,
+    # through a page that is blank for a moment.
+    page = FakeWorkday(box=False, after_create="form", blank=3)
+    done = run(page, Account(EMAIL, PASSWORD, known=False))
+    assert done == SignIn(True, made_account=True, steps=done.steps)
+    clicks = [arguments["selector"] for name, arguments in page.calls if name == "browser_click"]
+    assert clicks == ['[data-automation-id="applyManually"]', '[data-automation-id="SignInWithEmailButton"]', '[data-automation-id="createAccountLink"]', '[data-automation-id="createAccountSubmitButton"]']
+
+
+def test_a_new_account_sent_to_the_sign_in_page_is_signed_in_to_and_kept() -> None:
+    page = FakeWorkday(box=False, after_create="options")
+    done = run(page, Account(EMAIL, PASSWORD, known=False))
+    assert done.reached and done.made_account
+    assert sum(1 for name, arguments in page.calls if name == "browser_click" and "signInSubmitButton" in arguments["selector"]) == 1
 
 
 def test_a_known_account_is_signed_in_to_and_none_is_made() -> None:

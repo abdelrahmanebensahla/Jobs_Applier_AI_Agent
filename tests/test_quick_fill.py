@@ -227,7 +227,7 @@ def test_quick_vendors_only() -> None:
     from aihawk.quickfill import QUICK_VENDORS
 
     assert {"greenhouse", "lever", "ashby"} <= QUICK_VENDORS
-    assert "workday" not in QUICK_VENDORS and "oracle" not in QUICK_VENDORS
+    assert "workday" in QUICK_VENDORS and "oracle" not in QUICK_VENDORS
     assert apply_module.QUICK_VENDORS is QUICK_VENDORS
 
 

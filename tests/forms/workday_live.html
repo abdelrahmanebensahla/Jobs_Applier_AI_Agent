@@ -1,0 +1,209 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Software Engineer</title>
+<style>
+  body { font-family: Arial, sans-serif; max-width: 760px; margin: 24px auto; }
+  [data-automation-id^="formField-"] { margin: 12px 0; }
+  ul[role=listbox].popup { border: 1px solid #999; list-style: none; padding: 4px; }
+  input[role=spinbutton] { width: 48px; }
+  input[type=file] { display: none; }
+</style></head><body>
+<!-- Workday's application steps as recorded on a live application on 2026-12-05 (the person filled and sent it by hand with
+     `aihawk --record`): the data-automation-id values, labels, ids and kinds of control of each step, cut down to a few
+     questions a step, with made-up answers. The page's own behaviour is a stand-in: a listbox button draws its options in a
+     list of its own, a search list keeps its choice as a pill, a date is a box for each of its parts, "Save and Continue"
+     refuses to move while a required question is empty, and Submit opens Candidate Home over "Application Submitted". -->
+<div data-automation-id="applyFlowPage">
+<button data-automation-id="backToJobPosting" type="button" role="link"></button>
+<h2 data-automation-id="jobTitleHeading">Software Engineer</h2>
+<ol data-automation-id="progressBar"></ol>
+
+<main data-step="My Information">
+  <div data-automation-id="applyFlowMyInfoPage">
+    <div data-automation-id="formField-source" data-fkit-id="source--source"><label for="source--source"><span>How Did You Hear About Us?<abbr aria-hidden="true">*</abbr></span></label>
+      <div><button aria-haspopup="listbox" type="button" aria-label="How Did You Hear About Us? Select One Required" name="source" id="source--source" data-options="Careers Site|Job Board|Referral">Select One</button><input type="text" style="display:none"></div></div>
+    <div data-automation-id="formField-country" data-fkit-id="country--country"><label for="country--country"><span>Country<abbr aria-hidden="true">*</abbr></span></label>
+      <div><button aria-haspopup="listbox" type="button" aria-label="Country United States of America Required" name="country" id="country--country" data-options="Canada|United States of America">United States of America</button></div></div>
+    <div data-automation-id="formField-legalName--firstName" data-fkit-id="name--legalName--firstName"><label for="name--legalName--firstName"><span>First Name<abbr aria-hidden="true">*</abbr></span></label>
+      <input type="text" id="name--legalName--firstName" name="legalName--firstName" aria-required="true"></div>
+    <div data-automation-id="formField-legalName--lastName" data-fkit-id="name--legalName--lastName"><label for="name--legalName--lastName"><span>Last Name<abbr aria-hidden="true">*</abbr></span></label>
+      <input type="text" id="name--legalName--lastName" name="legalName--lastName" aria-required="true"></div>
+    <div data-automation-id="formField-addressLine1" data-fkit-id="address--addressLine1"><label for="address--addressLine1"><span>Address Line 1</span></label>
+      <input type="text" id="address--addressLine1" name="addressLine1"></div>
+    <div data-automation-id="formField-countryRegion" data-fkit-id="address--countryRegion"><label for="address--countryRegion"><span>State</span></label>
+      <div><button aria-haspopup="listbox" type="button" aria-label="State Select One" name="countryRegion" id="address--countryRegion" data-options="New Jersey|New York">Select One</button></div></div>
+    <div data-automation-id="formField-phoneType" data-fkit-id="phoneNumber--phoneType"><label for="phoneNumber--phoneType"><span>Phone Device Type<abbr aria-hidden="true">*</abbr></span></label>
+      <div><button aria-haspopup="listbox" type="button" aria-label="Phone Device Type Select One Required" name="phoneType" id="phoneNumber--phoneType" data-options="Landline|Mobile">Select One</button></div></div>
+    <div data-automation-id="formField-countryPhoneCode" data-fkit-id="phoneNumber--countryPhoneCode"><label for="phoneNumber--countryPhoneCode"><span>Country Phone Code<abbr aria-hidden="true">*</abbr></span></label>
+      <div data-automation-id="multiSelectContainer" data-uxi-widget-type="multiselect"><div data-automation-id="multiselectInputContainer">
+        <input id="phoneNumber--countryPhoneCode" placeholder="Search" aria-required="true" data-options="Canada (+1)|United Kingdom (+44)|United States of America (+1)"></div>
+        <ul role="listbox" data-automation-id="selectedItemList" aria-label="items selected"><li data-automation-id="menuItem" role="presentation"><div role="option" data-automation-id="selectedItem" aria-label="United States of America (+1), press delete to clear value."><p data-automation-id="promptOption">United States of America (+1)</p></div></li></ul>
+      </div></div>
+    <div data-automation-id="formField-phoneNumber" data-fkit-id="phoneNumber--phoneNumber"><label for="phoneNumber--phoneNumber"><span>Phone Number<abbr aria-hidden="true">*</abbr></span></label>
+      <input type="text" id="phoneNumber--phoneNumber" name="phoneNumber" aria-required="true"></div>
+  </div>
+</main>
+
+<main data-step="My Experience" hidden>
+  <div data-automation-id="applyFlowMyExpPage">
+    <div data-automation-id="formField-" data-fkit-id="resumeAttachments--attachments"><label id="label37">Upload a file (5MB max)</label>
+      <div data-automation-id="attachments-FileUpload" aria-labelledby="label37"><div data-automation-id="file-upload-drop-zone"><div>Drop files here</div>
+        <button type="button" data-automation-id="select-files" id="resumeAttachments--attachments"><span>Select files</span></button></div>
+        <input data-automation-id="file-upload-input-ref" type="file" multiple=""><div data-automation-id="file-upload-items"></div></div></div>
+    <div data-automation-id="formField-fieldOfStudy" data-fkit-id="education-33--fieldOfStudy"><label for="education-33--fieldOfStudy"><span>Field of Study</span></label>
+      <div data-automation-id="multiSelectContainer"><div data-automation-id="multiselectInputContainer">
+        <input id="education-33--fieldOfStudy" placeholder="Search" data-options="Computer and Information Science|Computer Engineering|Mathematics"></div>
+        <ul role="listbox" data-automation-id="selectedItemList" aria-label="items selected"></ul></div></div>
+    <div data-automation-id="formField-linkedInAccount" data-fkit-id="socialNetworkAccounts--linkedInAccount"><label for="socialNetworkAccounts--linkedInAccount"><span>Please provide your LinkedIn (Optional):</span></label>
+      <input type="text" id="socialNetworkAccounts--linkedInAccount" name="linkedInAccount"></div>
+  </div>
+</main>
+
+<main data-step="Application Questions" hidden>
+  <div data-automation-id="applyFlowPrimaryQuestionsPage">
+    <div data-automation-id="formField-q1" data-fkit-id="primaryQuestionnaire--q1"><label for="primaryQuestionnaire--q1"><div data-automation-id="richText"><p>Are you subject to a non-compete agreement with your current or previous employer?</p></div><abbr aria-hidden="true">*</abbr></label>
+      <div><button aria-haspopup="listbox" type="button" aria-label="Select One Required" id="primaryQuestionnaire--q1" data-options="Yes|No">Select One</button></div></div>
+    <div data-automation-id="formField-q2" data-fkit-id="primaryQuestionnaire--q2"><label for="primaryQuestionnaire--q2"><div data-automation-id="richText"><p>Are you legally authorized to work in the United States of America?</p></div><abbr aria-hidden="true">*</abbr></label>
+      <div><button aria-haspopup="listbox" type="button" aria-label="Select One Required" id="primaryQuestionnaire--q2" data-options="Yes|No">Select One</button></div></div>
+    <div data-automation-id="formField-q3" data-fkit-id="primaryQuestionnaire--q3"><label for="primaryQuestionnaire--q3"><div data-automation-id="richText"><p>Will you now or in the future require sponsorship for employment?</p></div><abbr aria-hidden="true">*</abbr></label>
+      <div><button aria-haspopup="listbox" type="button" aria-label="Select One Required" id="primaryQuestionnaire--q3" data-options="Yes|No">Select One</button></div></div>
+    <div data-automation-id="formField-q4" data-fkit-id="primaryQuestionnaire--q4"><label for="primaryQuestionnaire--q4"><div data-automation-id="richText"><p>Would you be open to relocating to one of our job locations, or are you exclusively interested in remote work?</p></div><abbr aria-hidden="true">*</abbr></label>
+      <div><button aria-haspopup="listbox" type="button" aria-label="Select One Required" id="primaryQuestionnaire--q4" data-options="Open to relocation|Remote only">Select One</button></div></div>
+  </div>
+</main>
+
+<main data-step="Voluntary Disclosures" hidden>
+  <div data-automation-id="applyFlowVoluntaryDisclosuresPage">
+    <div data-automation-id="formField-gender" data-fkit-id="personalInfoUS--gender"><label for="personalInfoUS--gender"><span>Gender Identification<abbr aria-hidden="true">*</abbr></span></label>
+      <div><button aria-haspopup="listbox" type="button" aria-label="Gender Identification Select One Required" id="personalInfoUS--gender" data-options="Female|Male|I do not wish to self-identify">Select One</button></div></div>
+    <div data-automation-id="formField-ethnicity" data-fkit-id="personalInfoUS--ethnicity"><label for="personalInfoUS--ethnicity"><span>Ethnicity Identification<abbr aria-hidden="true">*</abbr></span></label>
+      <div><button aria-haspopup="listbox" type="button" aria-label="Ethnicity Identification Select One Required" id="personalInfoUS--ethnicity" data-options="Asian (United States of America)|Hispanic or Latino (United States of America)|I do not wish to self-identify">Select One</button></div></div>
+    <div data-automation-id="formField-veteranStatus" data-fkit-id="personalInfoUS--veteranStatus"><label for="personalInfoUS--veteranStatus"><span>Veteran Status Identification<abbr aria-hidden="true">*</abbr></span></label>
+      <div><button aria-haspopup="listbox" type="button" aria-label="Veteran Status Identification Select One Required" id="personalInfoUS--veteranStatus" data-options="I am not a veteran|I identify as one or more of the classifications of protected veteran|I do not wish to self-identify">Select One</button></div></div>
+    <div data-automation-id="formField-acceptTermsAndAgreements" data-fkit-id="termsAndConditions--acceptTermsAndAgreements"><label for="termsAndConditions--acceptTermsAndAgreements"><span>Agree<abbr aria-hidden="true">*</abbr></span></label>
+      <input type="checkbox" id="termsAndConditions--acceptTermsAndAgreements" name="acceptTermsAndAgreements" aria-required="true"></div>
+  </div>
+</main>
+
+<main data-step="Self Identify" hidden>
+  <div data-automation-id="applyFlowSelfIdentifyPage">
+    <div data-automation-id="formField-name" data-fkit-id="selfIdentifiedDisabilityData--name"><label for="selfIdentifiedDisabilityData--name"><span>Name<abbr aria-hidden="true">*</abbr></span></label>
+      <input type="text" id="selfIdentifiedDisabilityData--name" name="name" aria-required="true"></div>
+    <div data-automation-id="formField-employeeId" data-fkit-id="selfIdentifiedDisabilityData--employeeId"><label for="selfIdentifiedDisabilityData--employeeId"><span>Employee ID (if applicable)</span></label>
+      <input type="text" id="selfIdentifiedDisabilityData--employeeId" name="employeeId"></div>
+    <div data-automation-id="formField-dateSignedOn" data-fkit-id="selfIdentifiedDisabilityData--dateSignedOn"><label><span>Date<abbr aria-hidden="true">*</abbr></span></label>
+      <div data-automation-id="dateInputWrapper" role="group" id="selfIdentifiedDisabilityData--dateSignedOn">
+        <div data-automation-id="dateSectionMonth-display">MM</div><input role="spinbutton" aria-label="Month" aria-required="true" id="selfIdentifiedDisabilityData--dateSignedOn-dateSectionMonth-input" data-automation-id="dateSectionMonth-input">
+        <div data-automation-id="dateSectionDay-display">DD</div><input role="spinbutton" aria-label="Day" aria-required="true" id="selfIdentifiedDisabilityData--dateSignedOn-dateSectionDay-input" data-automation-id="dateSectionDay-input">
+        <div data-automation-id="dateSectionYear-display">YYYY</div><input role="spinbutton" aria-label="Year" aria-required="true" id="selfIdentifiedDisabilityData--dateSignedOn-dateSectionYear-input" data-automation-id="dateSectionYear-input">
+      </div></div>
+    <div data-automation-id="formField-disabilityStatus" data-fkit-id="selfIdentifiedDisabilityData--disabilityStatus"><label><span>Please check one of the boxes below:<abbr aria-hidden="true">*</abbr></span></label>
+      <fieldset data-automation-id="disabilityStatus-CheckboxGroup" id="selfIdentifiedDisabilityData--disabilityStatus">
+        <input type="checkbox" id="d1-disabilityStatus" aria-required="true"><label for="d1-disabilityStatus">Yes, I have a disability, or have had one in the past</label>
+        <input type="checkbox" id="d2-disabilityStatus" aria-required="true"><label for="d2-disabilityStatus">No, I do not have a disability and have not had one in the past</label>
+        <input type="checkbox" id="d3-disabilityStatus" aria-required="true"><label for="d3-disabilityStatus">I do not want to answer</label>
+      </fieldset></div>
+  </div>
+</main>
+
+<main data-step="Review" hidden>
+  <div data-automation-id="applyFlowReviewPage"><p>Review your application.</p></div>
+</main>
+
+<div data-automation-id="pageFooter">
+  <button type="button" data-automation-id="pageFooterBackButton" hidden>Back</button>
+  <button type="button" data-automation-id="pageFooterNextButton">Save and Continue</button>
+</div>
+</div>
+<script>
+  const steps = Array.from(document.querySelectorAll('main[data-step]'));
+  let at = 0;
+  const saved = {};
+  const bar = () => {
+    document.querySelector('[data-automation-id=progressBar]').innerHTML = steps.map((main, index) =>
+      `<li data-automation-id="${index === at ? 'progressBarActiveStep' : 'progressBarInactiveStep'}">${index === at ? 'current ' : ''}step ${index + 1} of ${steps.length} ${main.dataset.step}</li>`).join('');
+    document.querySelector('[data-automation-id=pageFooterNextButton]').textContent = at === steps.length - 1 ? 'Submit' : 'Save and Continue';
+  };
+  bar();
+  const closeLists = () => document.querySelectorAll('ul.popup').forEach(list => list.remove());
+  const open = (anchor, labels, choose) => {
+    closeLists();
+    const list = document.createElement('ul');
+    list.className = 'popup';
+    list.setAttribute('role', 'listbox');
+    for (const text of labels) {
+      const item = document.createElement('li');
+      item.setAttribute('role', 'option');
+      item.innerHTML = `<div data-automation-id="promptOption">${text}</div>`;
+      item.addEventListener('click', () => { choose(text); closeLists(); });
+      list.appendChild(item);
+    }
+    anchor.after(list);
+  };
+  for (const button of document.querySelectorAll('button[aria-haspopup=listbox]'))
+    button.addEventListener('click', () => open(button, button.dataset.options.split('|'), text => { button.textContent = text; }));
+  for (const input of document.querySelectorAll('[data-automation-id=multiselectInputContainer] input')) {
+    const pills = input.closest('[data-automation-id=multiSelectContainer]').querySelector('[data-automation-id=selectedItemList]');
+    const choose = text => {
+      pills.innerHTML = `<li data-automation-id="menuItem" role="presentation"><div role="option" data-automation-id="selectedItem"><p data-automation-id="promptOption">${text}</p></div></li>`;
+      input.value = '';
+    };
+    // The search runs on Enter, as Workday's does: before it, the list shows nothing.
+    input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      const wanted = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+      open(input.parentElement, input.dataset.options.split('|').filter(text => wanted.some(word => text.toLowerCase().includes(word))), choose);
+    });
+  }
+  for (const input of document.querySelectorAll('input[role=spinbutton]'))
+    input.addEventListener('input', () => {
+      const display = input.previousElementSibling;
+      display.textContent = input.value || display.dataset.empty || display.textContent;
+    });
+  document.querySelectorAll('[data-automation-id$=-display]').forEach(display => { display.dataset.empty = display.textContent; });
+  const upload = document.querySelector('input[type=file]');
+  document.querySelector('[data-automation-id=select-files]').addEventListener('click', () => upload.click());
+  upload.addEventListener('change', () => {
+    document.querySelector('[data-automation-id=file-upload-items]').innerHTML = Array.from(upload.files)
+      .map(file => `<div data-automation-id="file-upload-item"><div data-automation-id="file-upload-item-name">${file.name}</div></div>`).join('');
+  });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') closeLists(); });
+  const answer = box => {
+    const button = box.querySelector('button[aria-haspopup=listbox]');
+    if (button) return /^select one$/i.test(button.textContent.trim()) ? '' : button.textContent.trim();
+    const pill = box.querySelector('[data-automation-id=selectedItem]');
+    if (box.querySelector('[data-automation-id=multiSelectContainer]')) return pill ? pill.innerText.trim() : '';
+    const parts = Array.from(box.querySelectorAll('input[role=spinbutton]'));
+    if (parts.length) return parts.every(input => input.value) ? parts.map(input => input.value).join('/') : '';
+    const ticks = Array.from(box.querySelectorAll('input[type=checkbox]'));
+    if (ticks.length > 1) return ticks.filter(input => input.checked).map(input => input.labels[0].innerText.trim()).join(' | ');
+    if (ticks.length) return ticks[0].checked ? 'yes' : '';
+    if (box.querySelector('input[type=file]')) return Array.from(box.querySelector('input[type=file]').files).map(file => file.name).join(', ');
+    return (box.querySelector('input, textarea') || {}).value || '';
+  };
+  document.querySelector('[data-automation-id=pageFooterNextButton]').addEventListener('click', () => {
+    const main = steps[at];
+    const missing = [];
+    for (const box of main.querySelectorAll('[data-automation-id^="formField-"]')) {
+      const name = box.getAttribute('data-fkit-id');
+      saved[name] = answer(box);
+      if (box.querySelector('abbr') && !saved[name]) missing.push(name);
+    }
+    document.body.dataset.missing = missing.join(',');
+    if (missing.length) return;
+    if (at === steps.length - 1) {
+      document.body.dataset.sent = '1';
+      document.body.dataset.application = JSON.stringify(saved);
+      document.querySelector('[data-automation-id=applyFlowPage]').outerHTML = '<div data-automation-id="CandidateHomePage"><h2 data-automation-id="welcomeMsgHeader">Welcome</h2>'
+        + '<div data-automation-id="candidateHomeTaskModal" role="dialog" aria-label="Application Submitted"><h2>Application Submitted</h2>'
+        + '<button data-automation-id="returnToHome">Return to Home</button></div></div>';
+      return;
+    }
+    // A step is saved before the next one is drawn.
+    setTimeout(() => {
+      main.hidden = true;
+      at += 1;
+      steps[at].hidden = false;
+      bar();
+    }, 150);
+  });
+</script>
+</body></html>

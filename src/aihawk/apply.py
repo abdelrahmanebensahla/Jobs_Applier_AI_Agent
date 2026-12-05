@@ -1228,10 +1228,11 @@ async def _first_fill(
         # A form in steps goes on to the next one by code while nothing required is left on this one.
         if whole.left or driver is None or not driver.next or not (onward := await _control(session, driver.next)):
             break
+        step_before = await _control(session, driver.where) if driver.where else ""
         if getattr(await session.call_tool("browser_click", {"selector": onward}), "isError", True):
             break
         traced.note(f"== next step by code: {onward}")
-        await asyncio.sleep(STEP_SETTLE_S)
+        await _next_step(session, driver.where, step_before)
     assert whole is not None
     sure = vendor in SURE_VENDORS or (driver is not None and driver.sure)
     if not whole.left and sure and (selector := await (_control(session, driver.submit) if driver and driver.submit else submit_control(session))):
@@ -1240,8 +1241,21 @@ async def _first_fill(
     return replace(report, steps=report.steps + 1)
 
 
-# How long a form in steps is given to draw its next step after the click.
+# How long a form in steps is given to draw its next step after the click; with a driver that tells its steps apart, how long
+# the next one is waited for (a step is saved first), and read how often meanwhile.
 STEP_SETTLE_S = 1.5
+STEP_WAIT_S = 20.0
+STEP_POLL_S = 0.5
+
+
+async def _next_step(session: Browser, where: str, before: str) -> None:
+    """Wait for the next step after its control was clicked: until `where` names another step, then STEP_SETTLE_S for its
+    questions to be drawn; STEP_SETTLE_S alone for a driver that cannot tell its steps apart."""
+    if where:
+        deadline = time.monotonic() + STEP_WAIT_S
+        while await _control(session, where) == before and time.monotonic() < deadline:
+            await asyncio.sleep(STEP_POLL_S)
+    await asyncio.sleep(STEP_SETTLE_S)
 
 
 async def _control(session: Browser, expression: str) -> str:
