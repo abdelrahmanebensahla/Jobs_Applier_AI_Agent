@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -39,7 +40,7 @@ from aihawk.form_tools import form_tools
 from aihawk.form_tools import page_rules as form_page_rules
 from aihawk.known import MEMORY, Known, answers_from
 from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
-from aihawk.quickfill import QUICK_VENDORS, SURE_VENDORS, Filled, quick_fill, submit_control
+from aihawk.quickfill import QUICK_VENDORS, STRICT, SURE_VENDORS, Filled, quick_fill, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
 from aihawk.signin import Account, SignIn, is_workday, workday
@@ -438,10 +439,47 @@ reading the page again after them, never by assuming they worked.
 - A captcha, a puzzle or anything that only a picture explains is not for you: call finish_form with status blocked."""
 
 
+# With strict_answers, these replace the rules that work out an answer the texts do not give, and the one that ticks every
+# required box. Each is replaced whole, so a test holds them to SYSTEM's wording.
+PLAUSIBLE_RULE = SYSTEM[SYSTEM.index("- Where they say nothing"):SYSTEM.index("Leave optional fields empty.") + len("Leave optional fields empty.")]
+STRICT_RULE = """\
+- Where they say nothing about a required field, do not answer it: call finish_form with status blocked, blocked_by
+  missing_info, and name every such field in the summary, each as the form asks it. Never write "Please see my attached
+  CV", a salary, a date, a yes to relocating or travelling, or a cover letter the texts do not give. Only these are filled
+  without the texts: the company's careers site as how they heard of the job, "prefer not to say" for pronouns or a title,
+  the CV file in the resume field. Leave optional fields empty."""
+TICK_RULE = "- Tick the boxes the form requires."
+STRICT_TICK_RULE = """\
+- Tick a box the form requires when it agrees to the site's terms, privacy notice or data processing, or confirms that the
+  application is accurate. Any other required statement (a certification, a commitment, an agreement to a check) is ticked
+  only where the answers say so; otherwise it is missing_info, named in the summary."""
+
+
+def rules() -> str:
+    """SYSTEM as this form runs: strict_answers takes out every guess."""
+    if not STRICT.get():
+        return SYSTEM
+    return SYSTEM.replace(PLAUSIBLE_RULE, STRICT_RULE).replace(TICK_RULE, STRICT_TICK_RULE)
+
+
+def finish_tool() -> dict[str, Any]:
+    """finish_form as this form runs: with strict_answers, missing_info covers any required field the texts do not answer."""
+    if not STRICT.get():
+        return FINISH_TOOL
+    tool = copy.deepcopy(FINISH_TOOL)
+    tool["function"]["parameters"]["properties"]["blocked_by"]["description"] = (
+        "none when ready. When blocked, what stopped you: captcha (a puzzle or image challenge), login (an account you cannot "
+        "make or sign in to), closed (the posting is closed or gone), broken_page (the page does not work), missing_info (any "
+        "required field the CV and the answers do not answer: name each one in the summary), other."
+    )
+    return tool
+
+
 def instructions(guidance: str, page_rules: str = "", pictures: bool = True, typed_limit: int = 0) -> str:
     """The rules, how the browser server says to drive a page, then what a plugin says about this site. The rules win. A model
     that reads no pictures is told how to do without them, after the server's own way of driving the page."""
-    text = SYSTEM if not typed_limit else f"{SYSTEM}\n{TYPED_RULE.format(limit=typed_limit)}"
+    system = rules()
+    text = system if not typed_limit else f"{system}\n{TYPED_RULE.format(limit=typed_limit)}"
     text = f"{text}\n\nHow to drive the page:\n\n{page_rules}" if page_rules else text
     if not pictures:
         text = f"{text}\n\n{TEXT_ONLY}"
@@ -669,7 +707,7 @@ async def fill_form(
             why = f"Stopped after {watch.turns} turns and {sent:,} tokens: a form this long is left for you to fill."
             return _blocked(why, TOO_LONG_A_FORM, watch.turns)
         asked = time.monotonic()
-        response = await patiently(lambda: chat(client, model=model, messages=messages, tools=[*tools, FINISH_TOOL]))
+        response = await patiently(lambda: chat(client, model=model, messages=messages, tools=[*tools, finish_tool()]))
         SPEND.note(model, getattr(response, "usage", None))
         sent += int(getattr(getattr(response, "usage", None), "prompt_tokens", 0) or 0)
         message = response.choices[0].message

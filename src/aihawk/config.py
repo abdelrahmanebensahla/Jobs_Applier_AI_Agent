@@ -168,6 +168,9 @@ class Config:
     # Whether every filled form is sent without the review: off unless the person turns it on in Settings. A form the model
     # could not finish (missing information, a screening question it may not answer) still stops and is never sent.
     auto_approve: bool = False
+    # Whether a required field the CV and the answers do not answer ends the form as missing information, instead of being
+    # given the most plausible answer. For applying on someone else's behalf, where nothing may be guessed in their name.
+    strict_answers: bool = False
     # Whether the applications run with no window on the screen. A sign-in, the recorder and the mail always show one.
     headless: bool = False
     # How many browser windows apply at once, each to its own job.
@@ -404,7 +407,13 @@ def dry_run() -> bool:
     return bool(os.environ.get(DRY_RUN_ENV, "").strip())
 
 
+HOME_ENV = "AIHAWK_HOME"
+
+
 def default_home() -> Path:
+    """The AIHawk folder: AIHAWK_HOME when it is set, so one computer can keep a folder per person, else ~/.aihawk."""
+    if chosen := os.environ.get(HOME_ENV, "").strip():
+        return Path(chosen).expanduser()
     return Path.home() / ".aihawk"
 
 
@@ -528,6 +537,7 @@ def load_config(workspace: Path) -> Config:
         review_minutes=_review(raw.get("review_minutes", DEFAULT_REVIEW_MINUTES)),
         auto_approve=_flag(raw.get("auto_approve", False), "auto_approve"),
         headless=_flag(raw.get("headless", False), "headless"),
+        strict_answers=_flag(raw.get("strict_answers", False), "strict_answers"),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),
