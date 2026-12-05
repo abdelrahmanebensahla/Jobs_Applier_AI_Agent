@@ -40,6 +40,11 @@ ASHBY_BOARD = "<html><head><title>Jobs</title></head><body>Acme</body></html>"
         ("workable", 200, "https://apply.workable.com/acme/j/ABC123/", "", OPEN),
         ("workable", 200, "https://other.example/oops", "", OPEN),
         ("workable", 503, "https://apply.workable.com/acme/j/ABC123/", "", UNCLEAR),
+        ("dayforce", 200, "https://jobs.dayforcehcm.com/en-US/acme/candidateportal/jobs/1", '{"jobPostingId":1,"postingStatus":4}', CLOSED),
+        ("dayforce", 200, "https://jobs.dayforcehcm.com/en-US/acme/candidateportal/jobs/1", '{"jobPostingId":1,"postingStatus":1}', OPEN),
+        ("dayforce", 200, "https://jobs.dayforcehcm.com/en-US/acme/candidateportal/jobs/1", '{"jobPostingId":1,"postingStatus":2}', UNCLEAR),
+        ("dayforce", 404, "https://jobs.dayforcehcm.com/en-US/acme/careers/jobs/1", '{"postingStatus":4}', UNCLEAR),
+        ("dayforce", 200, "https://jobs.dayforcehcm.com/en-US/acme/candidateportal/jobs/1", "This job posting is no longer available", UNCLEAR),
         ("bamboohr", 404, "https://acme.bamboohr.com/careers/7/detail", "", CLOSED),
         ("bamboohr", 200, "https://www.bamboohr.com/", "<title>BambooHR</title>", CLOSED),
         ("bamboohr", 200, "https://acme.bamboohr.com/careers", "", CLOSED),
@@ -115,6 +120,7 @@ def test_only_the_vendors_with_a_sure_sign_are_asked() -> None:
     assert plan("https://jobs.ashbyhq.com/acme/1")[0] == "ashby"  # type: ignore[index]
     assert plan("https://apply.workable.com/acme/j/ABC/")[0] == "workable"  # type: ignore[index]
     assert plan("https://recruiting.paylocity.com/Recruiting/Jobs/Details/1")[0] == "paylocity"  # type: ignore[index]
+    assert plan("https://jobs.dayforcehcm.com/en-US/acme/candidateportal/jobs/1")[0] == "dayforce"  # type: ignore[index]
     assert plan("https://acme.bamboohr.com/careers/5") == ("bamboohr", "https://acme.bamboohr.com/careers/5/detail")
     assert plan("https://acme.wd5.myworkdayjobs.com/External/job/x/y_1") == (
         "workday", "https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/External/job/x/y_1"
@@ -154,6 +160,15 @@ def test_a_lever_posting_that_answers_404_is_closed_and_one_that_answers_200_is_
     url = "https://jobs.lever.co/acme/abc"
     assert closed(url, lambda request: httpx.Response(404, text="Not found")) is True
     assert closed(url, lambda request: httpx.Response(200, text="<title>Engineer</title>")) is False
+
+
+def test_a_closed_dayforce_posting_is_read_from_the_end_of_its_long_page() -> None:
+    # The state sits some 350,000 characters in, past what is read of any other vendor's page; the words "no longer
+    # available" are in every page's own strings, so they say nothing.
+    page = "x" * 350_000 + '"jobPostingId":7,"postingStatus":{} ' + "This job posting is no longer available"
+    url = "https://jobs.dayforcehcm.com/en-US/acme/candidateportal/jobs/7"
+    assert closed(url, lambda request: httpx.Response(200, text=page.replace("{}", "4"))) is True
+    assert closed(url, lambda request: httpx.Response(200, text=page.replace("{}", "1"))) is False
 
 
 def test_a_closed_greenhouse_job_is_known_by_its_redirect_to_the_board() -> None:

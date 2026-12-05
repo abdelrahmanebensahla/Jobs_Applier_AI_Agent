@@ -11,6 +11,8 @@ the site itself gives, which was measured on real closed and open postings and, 
 - Workable: it redirects to `apply.workable.com/oops`.
 - BambooHR: the job's own JSON, `/careers/<id>/detail`, answers 404 or redirects to bamboohr.com or to the list of jobs.
 - Paylocity: it redirects to `/Recruiting/Jobs/JobNotFound`.
+- Dayforce: the page carries the posting's state in the data it is drawn from, near its end: `"postingStatus":4` on a closed
+  posting ("This job posting is no longer available"), 1 on an open one.
 - Workday: the page is a script that draws itself, so the JSON the site reads is asked instead, and a closed job answers 403 with
   the error code S22.
 
@@ -118,6 +120,10 @@ def classify(check: str, status: int, final_url: str, text: str = "") -> str:
         if "/recruiting/jobs/jobnotfound" in final.lower():
             return CLOSED
         return OPEN if status == 200 else UNCLEAR
+    if check == "dayforce":
+        # Read on 2026-12-05 from six live postings: 4 on each the browser showed as no longer available, 1 on each with Apply.
+        found = re.search(r'"postingStatus":(\d+)', text) if status == 200 else None
+        return {"4": CLOSED, "1": OPEN}.get(found.group(1), UNCLEAR) if found else UNCLEAR
     if check == "workday":
         if status == 200 and "jobPostingInfo" in text:
             return OPEN
@@ -144,7 +150,7 @@ def plan(url: str) -> tuple[str, str] | None:
         return ("workday", api) if (api := workday_api(url)) else None
     if vendor == "bamboohr":
         return ("bamboohr", api) if (api := bamboohr_api(url)) else None
-    if vendor in ("lever", "ashby", "greenhouse", "workable", "paylocity"):
+    if vendor in ("lever", "ashby", "greenhouse", "workable", "paylocity", "dayforce"):
         return vendor, url
     return None
 
@@ -154,7 +160,8 @@ async def _ask(client: httpx.AsyncClient, check: str, target: str) -> str:
     answer = await client.get(
         target, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/json;q=0.9,*/*;q=0.5", "Accept-Language": "en-US,en;q=0.9"}
     )
-    return classify(check, answer.status_code, str(answer.url), answer.text[:LOOKED_AT])
+    # Dayforce's state sits near the end of a page of some 400,000 characters: that page is read whole.
+    return classify(check, answer.status_code, str(answer.url), answer.text if check == "dayforce" else answer.text[:LOOKED_AT])
 
 
 async def _verdict(url: str, client: httpx.AsyncClient) -> str:
