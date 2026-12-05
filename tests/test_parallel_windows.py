@@ -100,6 +100,26 @@ def test_no_more_than_two_windows_on_one_vendors_site(home: Path, monkeypatch: p
     assert windows.order == ["Lever0", "Lever1", "Own0", "Lever2"]
 
 
+def test_max_per_site_lets_more_windows_share_one_vendors_site(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ashby = [stored(f"Ashby{n}", f"https://jobs.ashbyhq.com/firm{n}/{n}") for n in range(6)]
+    windows = Windows()
+    send(home, ashby, windows, monkeypatch, "max_browsers: 8\nmax_per_site: 5\n")
+    assert windows.most == 5
+    # Still one window for any one company, however many the site may take.
+    assert not room_for(stored("Ashby0", "https://jobs.ashbyhq.com/firm0/9"), ashby[:1], 8)
+    assert room_for(LEVER[2], LEVER[:2], 3) and not room_for(LEVER[2], LEVER[:2], 2)
+
+
+def test_max_per_site_is_2_unless_set(tmp_path: Path) -> None:
+    assert load_config(tmp_path).max_per_site == 2
+    (tmp_path / "aihawk.yaml").write_text("max_per_site: 8\n", encoding="utf-8")
+    assert load_config(tmp_path).max_per_site == 8
+    for wrong in ("0", "9", "many", "true"):
+        (tmp_path / "aihawk.yaml").write_text(f"max_per_site: {wrong}\n", encoding="utf-8")
+        with pytest.raises(ConfigError, match="max_per_site"):
+            load_config(tmp_path)
+
+
 def test_one_window_per_company() -> None:
     twin = stored("Own0", "https://careers.elsewhere.example/9")
     assert not room_for(twin, [OWN[0]])

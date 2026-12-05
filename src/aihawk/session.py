@@ -15,7 +15,7 @@ from pathlib import Path
 from aihawk import errors
 from aihawk.apply import LIMITS, MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, Reviewer, apply_to_job, limits_for, mail_provider, signed_in, site_of
 from aihawk.apply import sign_in as sign_in_browser
-from aihawk.config import Config, ConfigError, key_variable, load_config, provider_name
+from aihawk.config import DEFAULT_MAX_PER_SITE, Config, ConfigError, key_variable, load_config, provider_name
 from aihawk.database import load_manifest, search
 from aihawk.known import MEMORY
 from aihawk.library import Library
@@ -353,7 +353,7 @@ class Session:
         try:
             while pending or running:
                 while free and pending and not (alone and running):
-                    item = next((item for item in pending if room_for(item, [other for _, other in running.values()])), None)
+                    item = next((item for item in pending if room_for(item, [other for _, other in running.values()], self.config.max_per_site)), None)
                     if item is None:
                         break
                     pending.remove(item)
@@ -540,17 +540,17 @@ class Session:
         self.store.set_proof(item.job.id, outcome.proof)
 
 
-# At most this many windows on one application site's vendor at once (Greenhouse, Lever, Workday...), and one for any one
-# company: a code a site mails is then told apart by its company, and a site does not see a burst of forms from one person.
-PER_VENDOR = 2
+# One window for any one company: a code a site mails is then told apart by its company. How many may share one application
+# site's vendor (Greenhouse, Lever, Workday...) is max_per_site, 2 unless set: a site then sees fewer forms at once from one
+# person.
 # About what one browser window takes in memory, in MB: a batch opens fewer windows when the computer has less free.
 WINDOW_MB = 700
 # What a window's copy of the profile leaves out: the lock of the browser that holds the original, and caches it rebuilds.
 
 
-def room_for(item: Stored, running: list[Stored]) -> bool:
+def room_for(item: Stored, running: list[Stored], per_vendor: int = DEFAULT_MAX_PER_SITE) -> bool:
     """Whether `item` can start beside the applications `running`: none of them for its company or on its company's own site,
-    and fewer than PER_VENDOR on its vendor's. A site no vendor is known for is the company's own."""
+    and fewer than `per_vendor` on its vendor's. A site no vendor is known for is the company's own."""
     def company(stored: Stored) -> str:
         return " ".join(stored.job.company.lower().split())
 
@@ -558,7 +558,7 @@ def room_for(item: Stored, running: list[Stored]) -> bool:
     vendor = vendor_of(host)
     if any(company(other) == company(item) or site_of(other.job.url) == host and vendor == "other" for other in running):
         return False
-    return vendor == "other" or sum(vendor_of(site_of(other.job.url)) == vendor for other in running) < PER_VENDOR
+    return vendor == "other" or sum(vendor_of(site_of(other.job.url)) == vendor for other in running) < per_vendor
 
 
 def free_memory_mb() -> int | None:

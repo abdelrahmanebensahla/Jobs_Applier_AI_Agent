@@ -71,6 +71,7 @@ SETTING_QUESTIONS = {
     "exclude": ("Leave out (words in job titles, separated by commas)", None),
     "max_age_days": ("Posted within (days)", whole_days),
     "max_browsers": (f"Browser windows at once (1 to {MAX_BROWSERS})", window_count),
+    "max_per_site": (f"Windows on one site's forms at once, such as Ashby or Workday (1 to {MAX_BROWSERS})", window_count),
 }
 # The names a site filter shows, where a vendor's own spelling is not its key with a capital.
 SITE_NAMES = {
@@ -1070,6 +1071,7 @@ class AIHawk(App[None]):
             ("exclude", "Leave out", ", ".join(config.filters.exclude)),
             ("max_age_days", "Posted within (days)", str(config.max_age_days)),
             ("max_browsers", "Windows at once", f"{config.max_browsers} (fewer when memory is low)"),
+            ("max_per_site", "Windows on one site", f"{config.max_per_site} (Ashby, Workday, Greenhouse...)"),
             ("headless", "Hide browser windows", "on: applications run with no window" if config.headless else "off: you can watch each window"),
             ("auto_approve", "Auto-approve forms", "on: filled forms are sent without review" if config.auto_approve else "off: you review each form"),
             ("resume", "Resume", (self.session.resume_name() or "loaded") if config.cv.is_file() else "none yet"),
