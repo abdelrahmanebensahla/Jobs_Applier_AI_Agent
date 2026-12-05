@@ -145,6 +145,19 @@ def name_from_cv(cv_text: str) -> str:
     return ""
 
 
+def names(answers: dict[str, str], cv_text: str) -> tuple[str, str, str]:
+    """The person's full, first and last name, from the answers and else the CV's first line; empty where neither says."""
+
+    def answer(*keys: str) -> str:
+        return next((value for key in keys if (value := answers.get(key, "").strip())), "")
+
+    full = answer("full_name", "name", "legal_name") or name_from_cv(cv_text)
+    parts = full.split()
+    first = answer("first_name") or (parts[0] if parts else "")
+    last = answer("last_name") or (parts[-1] if len(parts) > 1 else "")
+    return full or (f"{first} {last}" if first and last else ""), first, last
+
+
 def _github(text: str) -> str:
     found = re.search(r"(?:https?://)?(?:www\.)?github\.com/[A-Za-z0-9-]+", text)
     return found.group(0) if found else ""
@@ -170,11 +183,7 @@ class Known:
         return ""
 
     def _name(self) -> tuple[str, str, str]:
-        full = self._answer("full_name", "name", "legal_name") or name_from_cv(self.cv_text)
-        parts = full.split()
-        first = self._answer("first_name") or (parts[0] if parts else "")
-        last = self._answer("last_name") or (parts[-1] if len(parts) > 1 else "")
-        return full or (f"{first} {last}" if first and last else ""), first, last
+        return names(self.answers, self.cv_text)
 
     def _from_cv(self, what: str) -> str:
         """An email, a LinkedIn or GitHub address or a phone number the CV states, where the answers have none."""

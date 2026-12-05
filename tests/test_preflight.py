@@ -4,6 +4,7 @@ that wants its own sign-in is left for the person."""
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -15,7 +16,8 @@ from aihawk import session as session_module
 from aihawk.apply import Outcome, why_not_sent
 from aihawk.config import ConfigError, load_config
 from aihawk.database import Job
-from aihawk.preflight import CLOSED, NEEDS_YOU, NO_FORM, Route, route, walled
+from aihawk.employer import apply_links, name_slugs
+from aihawk.preflight import CLOSED, NEEDS_YOU, NO_FORM, Person, Route, route, walled
 from aihawk.session import Session
 
 BUILTIN = "https://builtin.com/job/software-engineer/11967111"
@@ -157,3 +159,215 @@ def test_an_application_to_a_walled_site_opens_no_browser_and_says_why(tmp_path:
     assert (outcome.status, outcome.reason) == ("blocked", NEEDS_YOU)
     (kept,) = session.store.sent()
     assert kept.reason == NEEDS_YOU and kept.status == "blocked"
+
+
+# The employer's own form, found before a browser opens (employer.py): a board's posting on the employer's own board, and a
+# company's careers page read for where its Apply button goes.
+
+DESCRIPTION = " ".join(f"word{number} building reliable systems" for number in range(40))
+JOB = Job("j1", "Acme Robotics, Inc.", "Senior AI Engineer", "NYC", "", "", DESCRIPTION)
+ACME_ASHBY = "https://jobs.ashbyhq.com/acmerobotics/4f1c"
+
+
+def board_answers(**extra: httpx.Response) -> dict[str, httpx.Response]:
+    """Acme's postings on its Ashby board, and nothing on any other board."""
+    answers = {
+        "https://api.ashbyhq.com/posting-api/job-board/acmerobotics": httpx.Response(200, json={"jobs": [
+            {"title": "Staff AI Engineer", "jobUrl": "https://jobs.ashbyhq.com/acmerobotics/0000", "descriptionPlain": DESCRIPTION},
+            {"title": "Senior AI Engineer", "jobUrl": ACME_ASHBY, "descriptionPlain": DESCRIPTION},
+        ]}),
+    }
+    answers.update(extra)
+    return answers
+
+
+def asked_with(url: str, answers: dict[str, httpx.Response], walled_sites: Any = NEEDS_YOU, job: Job | None = JOB, person: Person | None = None,
+               posted: list[httpx.Request] | None = None) -> tuple[Route, list[str]]:
+    """route() with the job and the person, its requests answered from `answers`; anything else answers 404."""
+    asked: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        if request.method == "POST" and posted is not None:
+            posted.append(request)
+        return answers.get(str(request.url), httpx.Response(404))
+
+    async def go() -> Route:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            return await route(url, walled_sites, client, job, person)
+
+    return asyncio.run(go()), asked
+
+
+def test_a_company_name_gives_the_names_its_board_is_kept_under() -> None:
+    assert name_slugs("Acme Robotics, Inc.") == ["acmeroboticsinc", "acmerobotics", "acme-robotics-inc", "acme-robotics"]
+    assert name_slugs("Scout AI (scoutco.ai)")[0] == "scoutai"
+    assert "hims-and-hers" in name_slugs("hims & hers")
+
+
+def test_a_jobicy_posting_goes_to_the_same_posting_on_the_employers_own_board() -> None:
+    jobicy = "https://jobicy.com/jobs/154458-senior-ai-engineer"
+    assert walled(jobicy) == "Jobicy"
+    found, _ = asked_with(jobicy, board_answers())
+    assert found == Route(ACME_ASHBY)
+    # Not on any board the name gives: left for the person, with no browser and no model turn.
+    found, _ = asked_with(jobicy, {})
+    assert found.stop == NEEDS_YOU and "Jobicy" in found.words
+
+
+def test_a_posting_of_the_same_title_with_another_description_is_not_taken() -> None:
+    other = " ".join(f"thing{number} selling insurance policies" for number in range(40))
+    answers = {"https://api.ashbyhq.com/posting-api/job-board/acmerobotics": httpx.Response(200, json={"jobs": [
+        {"title": "Senior AI Engineer", "jobUrl": ACME_ASHBY, "descriptionPlain": other}]})}
+    assert asked_with("https://jobicy.com/jobs/1-x", answers)[0].stop == NEEDS_YOU
+    # A board that names the same company is enough, as Greenhouse's does; the job is linked on the board itself, not on the
+    # company's page that embeds it.
+    answers = {
+        "https://boards-api.greenhouse.io/v1/boards/acmerobotics/jobs?content=true": httpx.Response(200, json={"jobs": [
+            {"id": 77, "title": "Senior AI Engineer", "absolute_url": "https://acme.example/careers?gh_jid=77", "content": ""}]}),
+        "https://boards-api.greenhouse.io/v1/boards/acmerobotics": httpx.Response(200, json={"name": "Acme Robotics, Inc."}),
+    }
+    assert asked_with("https://jobicy.com/jobs/1-x", answers)[0] == Route("https://job-boards.greenhouse.io/acmerobotics/jobs/77")
+
+
+def test_wellfound_and_welcome_to_the_jungle_postings_go_to_the_employers_board_when_it_lists_them() -> None:
+    assert asked_with("https://wellfound.com/jobs/5137127-senior-ai-engineer", board_answers())[0] == Route(ACME_ASHBY)
+    # A board's posting gone from it but still on the employer's board is applied to there.
+    jungle = "https://www.welcometothejungle.com/en/companies/x/jobs/y"
+    assert asked_with(jungle, board_answers(**{jungle: httpx.Response(404)}))[0] == Route(ACME_ASHBY)
+    assert asked_with(jungle, {jungle: httpx.Response(404)})[0].stop == CLOSED
+
+
+BUILTIN_ASKS = f"{BUILTIN}?handler=ApplyRedirect"
+NAMED = Person("Ada", "Lovelace", "ada@example.com")
+
+
+def test_a_built_in_posting_that_wants_a_name_first_goes_to_the_employers_board() -> None:
+    answers = board_answers(**{BUILTIN_ASKS: redirect("/job/software-engineer/11967111?applyRequired=true")})
+    posted: list[httpx.Request] = []
+    found, _ = asked_with(BUILTIN, answers, person=NAMED, posted=posted)
+    assert found == Route(ACME_ASHBY)
+    assert posted == []  # Built In was given nothing.
+
+
+def test_built_in_is_given_the_name_and_email_when_the_employers_board_does_not_list_the_posting() -> None:
+    state = {"saved": False}
+    posted: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if request.method == "POST" and url == f"{BUILTIN}?handler=HandleSaveNewUser":
+            posted.append(request)
+            state["saved"] = True
+            return httpx.Response(200, json={"status": "success"})
+        if url == BUILTIN_ASKS:
+            if state["saved"]:
+                return redirect("https://acme.wd1.myworkdayjobs.com/Careers/job/NYC/AI-Engineer_R1")
+            return redirect("/job/software-engineer/11967111?applyRequired=true")
+        return httpx.Response(200 if "builtin.com" in url or "myworkdayjobs" in url else 404, text="<html></html>")
+
+    async def go() -> Route:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            return await route(BUILTIN, {"*": "needs_you", "workday": "try"}, client, JOB, NAMED)
+
+    found = asyncio.run(go())
+    assert found == Route("https://acme.wd1.myworkdayjobs.com/Careers/job/NYC/AI-Engineer_R1")
+    (sent,) = posted
+    assert json.loads(sent.content) == {"firstName": "Ada", "lastName": "Lovelace", "email": "ada@example.com"}
+
+
+def test_a_built_in_posting_that_wants_a_name_is_left_for_the_person_when_none_is_known_or_taken() -> None:
+    answers = {BUILTIN_ASKS: redirect("/job/software-engineer/11967111?applyRequired=true")}
+    found, asked = asked_with(BUILTIN, answers, person=None)
+    assert found.stop == NEEDS_YOU and not any("HandleSaveNewUser" in url for url in asked)
+    # Given and refused (or taken with no new answer): still the person's, never "no online form".
+    found, _ = asked_with(BUILTIN, answers, person=NAMED)
+    assert found.stop == NEEDS_YOU and "name and email" in found.words
+
+
+PHENOM = """<html><script>phApp.ddo = {"jobDetail":{"data":{"job":{"title":"AI Engineer",
+"applyUrl":"https:\\/\\/pwc.wd3.myworkdayjobs.com\\/US_Experienced_Careers\\/job\\/NY-New-York\\/AI-Engineer_777285WD-1?source=x"}}}}</script>
+<a href="https://pwc.wd3.myworkdayjobs.com/US_Experienced_Careers">Returning Applicants</a></html>"""
+
+
+def test_a_careers_page_says_where_its_apply_button_goes() -> None:
+    page = "https://jobs-us.pwc.com/us/en/job/777285WD"
+    assert apply_links(page, PHENOM) == ["https://pwc.wd3.myworkdayjobs.com/US_Experienced_Careers/job/NY-New-York/AI-Engineer_777285WD-1?source=x"]
+    found, _ = asked_with(page, {page: httpx.Response(200, text=PHENOM, headers={"content-type": "text/html"})}, {"*": "needs_you", "workday": "try"})
+    assert found == Route("https://pwc.wd3.myworkdayjobs.com/US_Experienced_Careers/job/NY-New-York/AI-Engineer_777285WD-1?source=x")
+
+
+def test_a_greenhouse_board_embedded_in_a_company_page_is_applied_to_on_greenhouse() -> None:
+    page = "https://www.bill.com/job?6265813004&gh_jid=6265813004"
+    html = '<div id="grnhse_app"></div><script src="https://boards.greenhouse.io/embed/job_board/js?for=billcom"></script>'
+    assert apply_links(page, html) == ["https://job-boards.greenhouse.io/billcom/jobs/6265813004"]
+    html = '<script src="https://jobs.ashbyhq.com/acme/embed?version=2"></script>'
+    assert apply_links("https://acme.example/careers?ashby_jid=9f2e", html) == ["https://jobs.ashbyhq.com/acme/9f2e"]
+    html = '<iframe title="Apply" src="https://jobs.lever.co/acme/1a2b/apply?embed=true"></iframe>'
+    assert apply_links("https://acme.example/careers/1", html) == ["https://jobs.lever.co/acme/1a2b/apply?embed=true"]
+
+
+def test_a_careers_pages_own_apply_link_is_followed_to_the_form_it_redirects_to() -> None:
+    page = "https://careers.boozallen.com/careers/JobDetail?jobId=132869"
+    html = '<a class="button" href="https://careers.boozallen.com/careers/JobDetailApply?jobId=132869&amp;source=CWS-1"> Apply </a>'
+    target = "https://bah.wd1.myworkdayjobs.com/BAH_Jobs/job/Arlington-VA/Agentic-AI-Engineer_R0253281"
+    found, _ = asked_with(page, {
+        page: httpx.Response(200, text=html),
+        "https://careers.boozallen.com/careers/JobDetailApply?jobId=132869&source=CWS-1": redirect(target),
+        target: httpx.Response(200, text="<html></html>"),
+    }, {"*": "needs_you", "workday": "try"})
+    assert found == Route(target)
+    # A page that says nothing of where its button goes is opened as before.
+    found, asked = asked_with("https://careers.acme.example/1", {"https://careers.acme.example/1": httpx.Response(200, text="<a href='/about'>About</a>")})
+    assert found == Route("https://careers.acme.example/1") and asked == ["https://careers.acme.example/1"]
+
+
+def test_a_successfactors_careers_page_is_left_for_the_person_unless_set() -> None:
+    page = "https://careers.sunchemical.com/job/New-York-AI-Software-Engineer-NY-10001/1455556300/"
+    html = ('<script src="https://performancemanager8.successfactors.com/verp/jquery.js"></script>'
+            '<a class="btn apply" href="/talentcommunity/apply/1455556300/?locale=en_US">Apply now</a>')
+    answers = {page: httpx.Response(200, text=html)}
+    found, _ = asked_with(page, answers)
+    assert found.stop == NEEDS_YOU and "SuccessFactors" in found.words
+    assert asked_with(page, answers, {"*": "needs_you", "successfactors": "try"})[0] == Route(page)
+
+
+def test_an_application_asks_the_boards_with_its_job_and_the_persons_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "cv.md").write_text("# Ada Lovelace\n\nEngineer\n", encoding="utf-8")
+    seen: list[tuple[Any, ...]] = []
+
+    async def routed(url: str, walled_sites: Any = NEEDS_YOU, client: Any = None, job: Any = None, person: Any = None) -> Route:
+        seen.append((url, job, person))
+        return Route(url, NEEDS_YOU, "left")
+
+    monkeypatch.setattr(session_module, "route", routed)
+    session = Session(tmp_path)
+    session.store.set_answer("email", "ada@example.com")
+    url = "https://jobicy.com/jobs/1-ai-engineer"
+    session.store.add(Job(url, "Acme", "AI Engineer", "Rome", url, url, "Build"))
+    item = session.store.get(url)
+    assert item is not None
+    asyncio.run(session.apply(item, lambda line: None))
+    ((_, job, person),) = seen
+    assert job.company == "Acme" and person == Person("Ada", "Lovelace", "ada@example.com")
+
+
+@pytest.mark.parametrize("gone", [
+    "https://careers.gofasti.com/?message=page-not-found",
+    "https://careers.acme.example/404",
+    "https://careers.acme.example/jobs/JobNotFound",
+])
+def test_a_careers_page_that_redirects_to_a_not_found_page_is_closed(gone: str) -> None:
+    page = "https://careers.gofasti.com/job-application/6269309004?gh_jid=6269309004"
+    found, _ = asked_with(page, {page: redirect(gone), gone: httpx.Response(200, text="<html>The page you are looking for</html>")})
+    assert found.stop == CLOSED
+    # A redirect to an ordinary page is no such sign.
+    found, _ = asked_with(page, {page: redirect("https://careers.gofasti.com/"), "https://careers.gofasti.com/": httpx.Response(200, text="<html></html>")})
+    assert found == Route(page)
+
+
+def test_a_board_posting_that_redirects_to_a_missing_job_page_is_closed() -> None:
+    himalayas = "https://himalayas.app/companies/nccdirect/jobs/ai-software-engineer-ii"
+    gone = "https://himalayas.app/jobs?from=missing-job"
+    found, _ = asked_with(himalayas, {himalayas: redirect(gone), gone: httpx.Response(200, text="<html></html>")}, job=None)
+    assert found.stop == CLOSED

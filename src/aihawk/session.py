@@ -17,13 +17,13 @@ from aihawk.apply import LIMITS, MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, Re
 from aihawk.apply import sign_in as sign_in_browser
 from aihawk.config import DEFAULT_MAX_PER_SITE, Config, ConfigError, key_variable, load_config, provider_name
 from aihawk.database import load_manifest, search
-from aihawk.known import MEMORY
+from aihawk.known import MEMORY, names
 from aihawk.library import Library
 from aihawk.liveness import posting_is_closed
 from aihawk.llm import ACCOUNT_CAUSES, SPEND, Gateway, Mark, cause, make_client, no_credit, not_answering, refused, sees_pictures, staged
 from aihawk.outreach import draft as draft_outreach
 from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
-from aihawk.preflight import route
+from aihawk.preflight import Person, route
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
 from aihawk.render import render_pdf, template_text
@@ -440,7 +440,8 @@ class Session:
         started = time.monotonic()
         # Before any browser: a job board's link followed to the company's own form, a posting gone from the board, a site that
         # wants its own sign-in left for the person (preflight.py).
-        found = await route(item.job.url, self.config.walled_sites)
+        cv = self.config.cv.read_text(encoding="utf-8-sig")
+        found = await route(item.job.url, self.config.walled_sites, job=item.job, person=self._person(cv))
         if found.stop:
             outcome = Outcome("blocked", found.words, reason=found.stop)
             self._keep(item, site_of(found.url), outcome)
@@ -448,7 +449,6 @@ class Session:
             return self._ended(item, site_of(found.url), outcome, {}, started, None, log)
         # A plugin helps where there is one. Every posting is tried.
         plugin = plugin_for(found.url, self.plugins)
-        cv = self.config.cv.read_text(encoding="utf-8-sig")
         job = replace(item.job, apply_url=plugin.form_url(found.url) if plugin else found.url)
         answers = self.store.answers_text()
         host = site_of(job.apply_url)
@@ -487,6 +487,12 @@ class Session:
         self.store.settle_learned(item.job.id, outcome.status in SUBMITTED)
         used = await self._record(item, host, outcome, mark)
         return self._ended(item, host, outcome, used, started, plugin, log)
+
+    def _person(self, cv: str) -> Person:
+        """The name and email a job board asks for before it says where its Apply button goes, from the answers and the CV."""
+        answers = self.store.answers()
+        _, first, last = names(answers, cv)
+        return Person(first, last, answers.get("email", "").strip())
 
     def _account(self, answers: str, known: tuple[str, str] | None, provider: str) -> Account:
         """What code needs to sign in to a site's account or make it (signin.py): the email and account password from the

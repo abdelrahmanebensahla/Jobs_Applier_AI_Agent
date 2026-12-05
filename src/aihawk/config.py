@@ -45,7 +45,7 @@ DEFAULT_MAX_FORM_TOKENS = 1_500_000
 # Wellfound, LinkedIn, Indeed): left for the person (needs_you), or tried like any other (try).
 WALLED_SITES = ("needs_you", "try")
 # Those sites by the name walled_sites gives them, and "*" for every one not named.
-WALLED_NAMES = ("workday", "oracle", "ycombinator", "wellfound", "linkedin", "indeed")
+WALLED_NAMES = ("workday", "oracle", "ycombinator", "wellfound", "linkedin", "indeed", "jobicy", "successfactors")
 ANY_WALLED = "*"
 # Workday is tried: its account is made and signed in to by code, with no model turn (signin.py). The rest wait for the person.
 DEFAULT_WALLED = {ANY_WALLED: "needs_you", "workday": "try"}

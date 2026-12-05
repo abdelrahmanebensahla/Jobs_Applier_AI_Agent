@@ -53,6 +53,25 @@ def no_posting_check_over_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_preflight_over_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before a browser opens, an application may ask a job board, the employer's own board and a careers page where the form
+    is: in a test none of them answers (no network), so a posting goes where its address says, unless a test scripts the
+    requests. preflight's own tests give route a scripted client."""
+    from aihawk import preflight, session
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no network in a test", request=request)
+
+    async def route(url: str, walled_sites: Any = preflight.NEEDS_YOU, client: Any = None, job: Any = None, person: Any = None) -> Any:
+        if client is not None:
+            return await preflight.route(url, walled_sites, client, job, person)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(offline)) as own:
+            return await preflight.route(url, walled_sites, own, job, person)
+
+    monkeypatch.setattr(session, "route", route)
+
+
+@pytest.fixture(autouse=True)
 def no_model_over_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test reaches a real provider: a gateway a test did not script cannot connect, which a key check takes as no answer
     (the key is kept), and anything else as a service that cannot be reached."""
