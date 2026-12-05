@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from aihawk.outreach import draft as draft_outreach
 from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
 from aihawk.preflight import route
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
+from aihawk.quickfill import STRICT
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
 from aihawk.render import render_pdf, template_text
 from aihawk.scoring import NOT_JUDGED, NotAnswering, basis, estimated_cost, fits, question, score
@@ -37,6 +39,8 @@ from aihawk.telemetry import Telemetry, vendor_of
 # requests at once (scoring.py). A round of 100 is ten requests and the descriptions, read from Hugging Face; the next rounds
 # are read while the person reads the first page.
 WIDE = 100
+# The folder of a job database shared by several AIHawk folders, when set.
+LIBRARY_ENV = "AIHAWK_LIBRARY"
 
 Log = Callable[[str], None]
 
@@ -59,7 +63,9 @@ class Session:
         ensure_account_password(self.store)
         self._client: Gateway | None = None
         # The job database on this computer, which a search reads and the chunks still coming add to.
-        self.library = Library(self.config.data_dir / "library")
+        # AIHAWK_LIBRARY shares one copy of the job database between AIHawk folders (one per person on one computer).
+        shared = os.environ.get(LIBRARY_ENV, "").strip()
+        self.library = Library(Path(shared).expanduser() if shared else self.config.data_dir / "library")
         self.library.days = self.config.max_age_days
         errors.use(self.config.data_dir, *self.config.all_keys())
         # How many jobs the whole database holds, once its manifest has been read.
@@ -463,6 +469,7 @@ class Session:
             return self._ended(item, host, outcome, {}, started, plugin, log)
         mark = SPEND.mark()
         told = NOTE.set(note)
+        strict = STRICT.set(self.config.strict_answers)
         # What the model answers on this form is kept for later forms once it is sent (aihawk.known).
         remembered = MEMORY.set(self.store)
         LIMITS.set(limits_for(vendor_of(host), self.config.max_form_turns, self.config.max_form_tokens))
@@ -483,6 +490,7 @@ class Session:
         finally:
             self.browsers -= 1
             NOTE.reset(told)
+            STRICT.reset(strict)
             MEMORY.reset(remembered)
         self.store.settle_learned(item.job.id, outcome.status in SUBMITTED)
         used = await self._record(item, host, outcome, mark)

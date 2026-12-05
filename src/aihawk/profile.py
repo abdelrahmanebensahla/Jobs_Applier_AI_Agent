@@ -230,7 +230,7 @@ def save_setting(config: Config, name: str, value: str) -> None:
         filters.update({"locations": words, "cities": words, "countries": []})
     elif name == "exclude":
         filters["exclude"] = words
-    elif name in ("auto_approve", "headless"):
+    elif name in ("auto_approve", "headless", "strict_answers"):
         settings[name] = value.strip().lower() in ("on", "true", "yes")
     elif value.strip():
         settings[name] = int(value) if name in ("max_age_days", "max_browsers") and value.strip().isdigit() else value.strip()
