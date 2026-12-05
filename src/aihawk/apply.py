@@ -774,7 +774,9 @@ async def _read_result(
     (drivers.py), what the page shows decides with no model."""
     text = tool_text(await session.call_tool("browser_read_text", {"selector": "body"}))
     if driver is not None:
-        shown = await session.call_tool("browser_evaluate", {"expression": _SHOWN.format(selector=json.dumps(selector))}) if selector else None
+        # A control in a shadow root ("host >> button") is looked for by its host, the part the page itself can find.
+        host = selector.split(" >> ", 1)[0]
+        shown = await session.call_tool("browser_evaluate", {"expression": _SHOWN.format(selector=json.dumps(host))}) if selector else None
         form_shown = shown is None or getattr(shown, "isError", True) or tool_text(shown).strip() != "false"
         if evidence := driver.confirmed(address, text, form_shown):
             return text, {"outcome": "submitted", "evidence": f"{evidence} (read by code)"}

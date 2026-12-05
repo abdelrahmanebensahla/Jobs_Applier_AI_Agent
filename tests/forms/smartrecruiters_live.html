@@ -1,8 +1,14 @@
 <!doctype html><html><head><title>Easy apply - Support Engineer - Acme</title></head><body>
-<!-- SmartRecruiters' "Easy apply" as a live form showed its first step on 2026-12-03 (jobs.smartrecruiters.com/oneclick-ui, read
-     only, nothing sent): web components whose controls sit in open shadow roots, each host carrying its question in `label`
-     and `required` on itself. Cut down to one field of each kind. The second step stands in for "Preliminary questions", which
-     has not been read from a live form. -->
+<!-- SmartRecruiters' "Easy apply" as a live form showed it (jobs.smartrecruiters.com/oneclick-ui, read only, nothing sent): web
+     components whose controls sit in open shadow roots.
+     Step 1, read on 2026-12-03: each host carries its question in `label` and `required` on itself. Cut down to one field of
+     each kind.
+     Step 2, "Preliminary questions", recorded with `aihawk --record` on 2026-12-05 and its shadow roots read on the live page:
+     sr-screening-questions-form draws the questions of its `definition` attribute (kept here as recorded, the company's name
+     changed) in its shadow root. A question's words are a `span[slot=label-content]` child of its control, not an attribute; a
+     radio question is an spl-radio-group of spl-radio hosts (role=radio, aria-checked), a text one an spl-input with the
+     question's id. The consent box is an spl-checkbox outside it, and the send control oc-button[data-test=footer-submit].
+     Once sent, the page moves to .../success and says "Application submitted!". -->
 <main id="step-1">
   <spl-dropzone data-test="apply-with-resume-container" label="Apply with your resume"></spl-dropzone>
   <spl-input id="first-name-input" label="First name" required></spl-input>
@@ -17,19 +23,33 @@
   <spl-button data-test="footer-next">Next</spl-button>
 </main>
 <main id="step-2" hidden>
-  <spl-input id="question_9f1" label="Do you have a valid driver's licence?" required></spl-input>
-  <spl-button data-test="footer-submit">Submit</spl-button>
+  <oc-screening-questions><h2>Preliminary questions</h2>
+    <div data-test="screening-questions">
+      <sr-screening-questions-form data-test="screening-questions-form" definition="{&quot;id&quot;:&quot;&quot;,&quot;questions&quot;:[{&quot;id&quot;:&quot;231e3b8b-f387-4dba-bdb2-9753ca4706e8&quot;,&quot;type&quot;:&quot;radio&quot;,&quot;label&quot;:&quot;Are you authorized to work in the job's location?&quot;,&quot;diversity&quot;:false,&quot;required&quot;:false,&quot;repeatableFields&quot;:false,&quot;metadata&quot;:{},&quot;questionsFields&quot;:[{&quot;name&quot;:&quot;value&quot;,&quot;label&quot;:&quot;Value&quot;,&quot;required&quot;:false,&quot;type&quot;:&quot;radio&quot;,&quot;multipleChoice&quot;:false,&quot;questionsFieldValues&quot;:[{&quot;fieldValue&quot;:&quot;1&quot;,&quot;label&quot;:&quot;Yes&quot;,&quot;id&quot;:&quot;1&quot;},{&quot;fieldValue&quot;:&quot;0&quot;,&quot;label&quot;:&quot;No&quot;,&quot;id&quot;:&quot;0&quot;}],&quot;id&quot;:&quot;value&quot;,&quot;values&quot;:[{&quot;fieldValue&quot;:&quot;1&quot;,&quot;label&quot;:&quot;Yes&quot;,&quot;id&quot;:&quot;1&quot;},{&quot;fieldValue&quot;:&quot;0&quot;,&quot;label&quot;:&quot;No&quot;,&quot;id&quot;:&quot;0&quot;}]}],&quot;aiGenerated&quot;:false,&quot;fields&quot;:[{&quot;name&quot;:&quot;value&quot;,&quot;label&quot;:&quot;Value&quot;,&quot;required&quot;:false,&quot;type&quot;:&quot;radio&quot;,&quot;multipleChoice&quot;:false,&quot;questionsFieldValues&quot;:[{&quot;fieldValue&quot;:&quot;1&quot;,&quot;label&quot;:&quot;Yes&quot;,&quot;id&quot;:&quot;1&quot;},{&quot;fieldValue&quot;:&quot;0&quot;,&quot;label&quot;:&quot;No&quot;,&quot;id&quot;:&quot;0&quot;}],&quot;id&quot;:&quot;value&quot;,&quot;values&quot;:[{&quot;fieldValue&quot;:&quot;1&quot;,&quot;label&quot;:&quot;Yes&quot;,&quot;id&quot;:&quot;1&quot;},{&quot;fieldValue&quot;:&quot;0&quot;,&quot;label&quot;:&quot;No&quot;,&quot;id&quot;:&quot;0&quot;}]}]},{&quot;id&quot;:&quot;b69529d5-0e03-44e6-a893-80eb43a4db0c&quot;,&quot;type&quot;:&quot;text&quot;,&quot;label&quot;:&quot;Where are you currently located?&quot;,&quot;diversity&quot;:false,&quot;required&quot;:true,&quot;repeatableFields&quot;:false,&quot;metadata&quot;:{},&quot;questionsFields&quot;:[{&quot;name&quot;:&quot;value&quot;,&quot;label&quot;:&quot;Value&quot;,&quot;required&quot;:true,&quot;type&quot;:&quot;text&quot;,&quot;multipleChoice&quot;:false,&quot;questionsFieldValues&quot;:[],&quot;id&quot;:&quot;value&quot;,&quot;values&quot;:[]}],&quot;aiGenerated&quot;:false,&quot;fields&quot;:[{&quot;name&quot;:&quot;value&quot;,&quot;label&quot;:&quot;Value&quot;,&quot;required&quot;:true,&quot;type&quot;:&quot;text&quot;,&quot;multipleChoice&quot;:false,&quot;questionsFieldValues&quot;:[],&quot;id&quot;:&quot;value&quot;,&quot;values&quot;:[]}]}],&quot;answers&quot;:[],&quot;conditionalConfiguration&quot;:{&quot;rules&quot;:[]}}"></sr-screening-questions-form>
+    </div>
+    <oc-consent><div data-test="consent">
+      <oc-checkbox formcontrolname="noPolicy" data-test="consent-box"><spl-checkbox id="noPolicy" required><div slot="label-content" data-test="consent-text"><span data-test="checkbox-label">Please be informed that your application to this job offer will trigger some processing of your personal data by the recruiting company, the data controller. SmartRecruiters, the data processor, has no control over such personal data processing. For more information on these personal data processing, please refer to the recruiting company's privacy notice.</span></div></spl-checkbox></oc-checkbox>
+    </div></oc-consent>
+    <footer data-test="footer">
+      <oc-button type="secondary" data-test="footer-back"><spl-button data-test="" type="secondary">Back</spl-button></oc-button>
+      <oc-button type="primary" data-test="footer-submit"><spl-button data-test="" type="primary">Submit</spl-button></oc-button>
+    </footer>
+  </oc-screening-questions>
 </main>
 <script>
   const field = (host, inner) => { const root = host.attachShadow({ mode: 'open' }); root.innerHTML = `<label>${host.getAttribute('label') || ''}</label>` + inner; return root; };
-  customElements.define('spl-input', class extends HTMLElement { connectedCallback() {
+  // A field's value as the real components give it: the `value` property.
+  const valued = tag => class extends HTMLElement {
+    get value() { return this.shadowRoot ? this.shadowRoot.querySelector(tag).value : ''; }
+  };
+  customElements.define('spl-input', class extends valued('input') { connectedCallback() {
     if (this.shadowRoot) return;
-    field(this, `<input id="${this.id}" type="${this.getAttribute('type') || 'text'}">`);
+    field(this, `<slot name="label-content"></slot><input id="${this.id}" type="${this.getAttribute('type') || 'text'}">`);
   } });
-  customElements.define('spl-textarea', class extends HTMLElement { connectedCallback() { if (!this.shadowRoot) field(this, `<textarea id="${this.id}"></textarea>`); } });
+  customElements.define('spl-textarea', class extends valued('textarea') { connectedCallback() { if (!this.shadowRoot) field(this, `<slot name="label-content"></slot><textarea id="${this.id}"></textarea>`); } });
   customElements.define('spl-autocomplete', class extends HTMLElement { connectedCallback() {
-    if (!this.shadowRoot) field(this, `<spl-input id="${this.id}" label="City"></spl-input>`);
-  } });
+    if (!this.shadowRoot) field(this, `<slot name="label-content"></slot><spl-input id="${this.id}" label="${this.getAttribute('label') || ''}"></spl-input>`);
+  } get value() { return this.getAttribute('value') || ''; } });
   customElements.define('spl-phone-field', class extends HTMLElement { connectedCallback() {
     if (!this.shadowRoot) field(this, `<button aria-label="Country code" role="combobox">+1</button><spl-input id="${this.id}" type="tel"></spl-input>`);
   } });
@@ -41,6 +61,46 @@
     const root = this.attachShadow({ mode: 'open' });
     root.innerHTML = `<button type="button">${this.textContent}</button>`;
     root.querySelector('button').addEventListener('click', () => this.dispatchEvent(new CustomEvent('press', { bubbles: true })));
+  } });
+  // A radio question: the group shows its children (the question's words and its spl-radio hosts); a click on a host picks it.
+  customElements.define('spl-radio-group', class extends HTMLElement {
+    connectedCallback() { if (!this.shadowRoot) this.attachShadow({ mode: 'open' }).innerHTML = '<fieldset role="radiogroup"><slot name="label-content"></slot><slot></slot></fieldset>'; }
+    get value() { const on = this.querySelector('spl-radio[aria-checked=true]'); return on ? on.getAttribute('value') : ''; }
+  });
+  customElements.define('spl-radio', class extends HTMLElement { connectedCallback() {
+    if (this.shadowRoot) return;
+    this.attachShadow({ mode: 'open' }).innerHTML = `<label><span class="circle"></span>${this.getAttribute('label')}</label>`;
+    this.addEventListener('click', () => {
+      for (const radio of this.parentElement.querySelectorAll('spl-radio')) radio.setAttribute('aria-checked', String(radio === this));
+    });
+  } });
+  // A box: its value is true once ticked, as the real one's.
+  customElements.define('spl-checkbox', class extends HTMLElement { connectedCallback() {
+    if (this.shadowRoot) return;
+    this.value = false;
+    this.attachShadow({ mode: 'open' }).innerHTML = '<label><input type="checkbox" tabindex="-1"><slot name="label-content"></slot></label>';
+    this.addEventListener('click', () => { this.value = !this.value; this.shadowRoot.querySelector('input').checked = this.value; });
+  } });
+  // The questions, drawn from the definition as the real component does.
+  let elementNumber = 0;
+  const words = text => `<span slot="label-content">${text}</span>`;
+  customElements.define('sr-screening-questions-form', class extends HTMLElement { connectedCallback() {
+    if (this.shadowRoot) return;
+    const questions = JSON.parse(this.getAttribute('definition')).questions;
+    const html = questions.map(question => {
+      const required = question.required ? ' required' : '';
+      const name = `question_${question.id}`;
+      const values = (question.fields[0] || {}).values || [];
+      if (question.type === 'radio') {
+        const radios = values.map(value => `<spl-radio label="${value.label}" id="spl-form-element_${++elementNumber}" value="${value.id}" role="radio" aria-checked="false"></spl-radio>`).join('');
+        return `<div data-test="question-container"><sr-question-field-radio name=""><spl-radio-group id="spl-form-element_${++elementNumber}" variant="vertical"${required}>${words(question.label)}${radios}</spl-radio-group></sr-question-field-radio></div>`;
+      }
+      if (question.type === 'textarea') return `<div data-test="question-container"><sr-question-field-textarea><spl-textarea data-spl-field id="${name}" name="${name}"${required}>${words(question.label)}</spl-textarea></sr-question-field-textarea></div>`;
+      if (question.type === 'checkbox') return `<div data-test="question-container"><sr-question-field-checkbox><spl-checkbox data-spl-field name="${name}"${required}>${words(question.label)}</spl-checkbox></sr-question-field-checkbox></div>`;
+      if (question.type === 'select') return `<div data-test="question-container"><sr-question-field-select><spl-autocomplete data-spl-field id="${name}" name="${name}"${required}>${words(question.label)}</spl-autocomplete></sr-question-field-select></div>`;
+      return `<div data-test="question-container"><sr-question-field-text><spl-input data-spl-field id="${name}" name="${name}" maxlength="200" type="text"${required}>${words(question.label)}</spl-input></sr-question-field-text></div>`;
+    }).join('');
+    this.attachShadow({ mode: 'open' }).innerHTML = `<spl-wrapper><spl-form id="question-form-1">${html}</spl-form></spl-wrapper>`;
   } });
   document.querySelector('[data-test=footer-next]').addEventListener('press', () => {
     const value = id => document.querySelector('#' + id).shadowRoot.querySelector('input, textarea').value;
@@ -54,10 +114,19 @@
     document.querySelector('#step-1').hidden = true;
     document.querySelector('#step-2').hidden = false;
   });
+  // Submit: the page refuses it with a required question or the consent box left empty; else it shows the success page.
   document.querySelector('[data-test=footer-submit]').addEventListener('press', () => {
-    if (!document.querySelector('#question_9f1').shadowRoot.querySelector('input').value) { document.body.dataset.missing = 'licence'; return; }
+    const form = document.querySelector('sr-screening-questions-form').shadowRoot;
+    const answers = {};
+    for (const host of form.querySelectorAll('spl-input, spl-textarea, spl-radio-group, spl-checkbox, spl-autocomplete'))
+      answers[host.querySelector('[slot=label-content]').textContent] = host.value;
+    const missing = Array.from(form.querySelectorAll('[required]')).filter(host => !host.value).map(host => host.querySelector('[slot=label-content]').textContent);
+    if (!document.querySelector('#noPolicy').value) missing.push('consent');
+    document.body.dataset.answers = JSON.stringify(answers);
+    if (missing.length) { document.body.dataset.missing = missing.join(' | '); return; }
     document.body.dataset.sent = '1';
-    document.querySelector('#step-2').outerHTML = '<h2>Thank you for applying!</h2><p>Your application has been submitted.</p>';
+    document.querySelector('#step-2').outerHTML = '<main><div data-test="success-page"><h2 data-test="success-page-confirmation"> Application submitted! </h2>'
+      + '<p>Your application for Support Engineer at Acme has been submitted successfully. You will receive a confirmation email shortly.</p></div></main>';
   });
 </script>
 </body></html>

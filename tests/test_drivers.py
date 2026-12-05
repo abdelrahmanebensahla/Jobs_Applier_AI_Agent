@@ -285,34 +285,63 @@ def test_smartrecruiters_fields_are_read_through_their_shadow_roots() -> None:
     by_label = {item["label"]: item for item in fields}
     assert by_label["First name"]["selector"] == "spl-input#first-name-input >> input" and by_label["First name"]["required"]
     assert by_label["Phone number"]["national"] and by_label["Resume"]["kind"] == "file"
-    # The city box and the dropzone that autofills from a resume are left alone; the next step's question is not shown yet.
-    assert "City" not in by_label and "Apply with your resume" not in by_label and "Do you have a valid driver's licence?" not in by_label
+    # The city box and the dropzone that autofills from a resume are left alone; the next step's questions are not shown yet.
+    assert "City" not in by_label and "Apply with your resume" not in by_label and "Where are you currently located?" not in by_label
+    assert [item["kind"] for item in fields].count("radio") == 0
 
 
-def test_a_smartrecruiters_form_is_filled_step_by_step_and_the_agent_only_sees_the_last(cv_file: Path, tmp_path: Path) -> None:
-    from test_quick_fill import tool_call
+SR_JOB = Job(
+    "s",
+    "Acme",
+    "Support Engineer",
+    "NYC",
+    "https://jobs.smartrecruiters.com/Acme/1",
+    "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/1",
+    "",
+)
+SR_STATE = "({step1: JSON.parse(document.body.dataset.step1 || '{}'), answers: JSON.parse(document.body.dataset.answers || '{}'), sent: document.body.dataset.sent || '', missing: document.body.dataset.missing || ''})"
+LOCATED = "Where are you currently located?"
 
-    model = Model(
-        [tool_call("browser_type", "c1", selector="spl-input#question_9f1 >> input", text="Yes")],
-        [
-            tool_call(
-                "finish_form", "c2", status="ready", summary="done", submit_selector="[data-test=footer-submit] >> button", blocked_by="", made_account=False
-            )
-        ],
-    )
+
+@pytest.fixture
+def located() -> Any:
+    REPLIES["currently located"] = "Jersey City, NJ"
+    yield
+    del REPLIES["currently located"]
+
+
+def test_smartrecruiters_preliminary_questions_are_read_from_their_shadow_roots() -> None:
+    async def work(browser: Chromium, page: Any) -> Any:
+        await page.evaluate("document.querySelector('#step-1').hidden = true; document.querySelector('#step-2').hidden = false")
+        return await read_fields(browser, DRIVERS["smartrecruiters"].extra), await page.evaluate(DRIVERS["smartrecruiters"].unfilled)
+
+    fields, empty = asyncio.run(on_form("smartrecruiters_live", work))
+    by_label = {item["label"]: item for item in fields}
+    authorized = by_label["Are you authorized to work in the job's location?"]
+    assert authorized["kind"] == "radio" and not authorized["required"]
+    assert [(o["label"], o["selector"]) for o in authorized["options"]] == [("Yes", "spl-radio#spl-form-element_1"), ("No", "spl-radio#spl-form-element_2")]
+    assert by_label[LOCATED] == {
+        "kind": "text",
+        "label": LOCATED,
+        "selector": "spl-input#question_b69529d5-0e03-44e6-a893-80eb43a4db0c >> input",
+        "required": True,
+        "now": "",
+        "key": by_label[LOCATED]["key"],
+    }
+    # The consent text is long: it keeps its end, where it says what it is, so that the rule for a required consent box ticks it.
+    consent = next(item for item in fields if item["kind"] == "checkbox")
+    assert consent["selector"] == "spl-checkbox#noPolicy" and consent["required"] and consent["label"].endswith("privacy notice.")
+    # Step 1's fields are hidden now and not read again; the required questions still empty are named.
+    assert "Phone number" not in by_label and "Resume" not in by_label
+    assert empty[0] == LOCATED and len(empty) == 2
+
+
+def test_a_smartrecruiters_form_is_filled_sent_and_confirmed_with_no_agent(cv_file: Path, tmp_path: Path, located: Any) -> None:
+    model = Model()
 
     async def work(browser: Chromium, page: Any) -> Any:
-        job = Job(
-            "s",
-            "Acme",
-            "Support Engineer",
-            "NYC",
-            "https://jobs.smartrecruiters.com/Acme/1",
-            "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/1",
-            "",
-        )
-        outcome = await run_on_page(browser, [], model, "m", job, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
-        return outcome, await page.evaluate("({step1: JSON.parse(document.body.dataset.step1 || '{}'), sent: document.body.dataset.sent || ''})")
+        outcome = await run_on_page(browser, [], model, "m", SR_JOB, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+        return outcome, await page.evaluate(SR_STATE)
 
     outcome, state = asyncio.run(on_form("smartrecruiters_live", work))
     assert state["step1"] == {
@@ -325,11 +354,62 @@ def test_a_smartrecruiters_form_is_filled_step_by_step_and_the_agent_only_sees_t
         "autofill": 0,
         "missing": [],
     }
-    assert state["sent"] == "1" and outcome.status in ("submitted", "unconfirmed")
-    # The first step by rule and code, "Next" clicked by code; the agent took two turns on the last step, told what was done.
+    # Authorized to work, by rule from the answers; the consent box by rule; the location from the model.
+    assert state["answers"] == {"Are you authorized to work in the job's location?": "1", LOCATED: "Jersey City, NJ"}
+    assert state["sent"] == "1" and state["missing"] == ""
+    # Confirmed by code from the success page; one model call in all, about the one question no rule or saved answer settles.
+    assert outcome.status == "submitted" and "read by code" in outcome.summary
+    assert model.agent_turns() == 0 and verify_calls(model) == []
+    asked = form_calls(model)
+    assert len(asked) == 1
+    assert [json.loads(line)["label"] for line in asked[0]["messages"][1]["content"].split("one a line:\n", 1)[1].splitlines()] == [LOCATED]
+
+
+def test_a_smartrecruiters_form_whose_questions_are_all_known_asks_no_model(cv_file: Path, tmp_path: Path) -> None:
+    model = Model()
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        answers = ANSWERS + "\nlocation: Jersey City, NJ"
+        outcome = await run_on_page(browser, [], model, "m", SR_JOB, CV, answers, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+        return outcome, await page.evaluate(SR_STATE)
+
+    outcome, state = asyncio.run(on_form("smartrecruiters_live", work))
+    assert state["sent"] == "1" and state["answers"][LOCATED] == "Jersey City, NJ"
+    assert outcome.status == "submitted" and model.requests == []
+
+
+def test_a_required_smartrecruiters_list_question_goes_to_the_agent_named(cv_file: Path, tmp_path: Path, located: Any) -> None:
+    from test_quick_fill import tool_call
+
+    model = Model([tool_call("finish_form", "c1", status="blocked", summary="left", submit_selector="", blocked_by="missing_info", made_account=False)])
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        # A required list question, which the pass does not fill: the form is drawn again with it added.
+        await page.evaluate("""() => {
+            const old = document.querySelector('sr-screening-questions-form');
+            const definition = JSON.parse(old.getAttribute('definition'));
+            definition.questions.push({id: 'c0ffee', type: 'select', label: 'Highest level of education', required: true, fields: [{values: []}]});
+            const form = document.createElement('sr-screening-questions-form');
+            form.setAttribute('definition', JSON.stringify(definition));
+            old.replaceWith(form);
+        }""")
+        outcome = await run_on_page(browser, [], model, "m", SR_JOB, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+        return outcome, await page.evaluate(SR_STATE)
+
+    outcome, state = asyncio.run(on_form("smartrecruiters_live", work))
     handed = next(request for request in model.requests if request.get("tools"))["messages"][1]["content"]
-    assert "- First name: Ada" in handed and "Do you have a valid driver" in handed.split("Still to do:", 1)[1]
-    assert model.agent_turns() == 2
+    assert handed.split("Still to do:", 1)[1].split("\n\n", 1)[0].strip() == "- Highest level of education"
+    assert state["sent"] == "" and outcome.status == "blocked" and model.agent_turns() == 1
+
+
+def test_smartrecruiters_confirms_by_its_success_page() -> None:
+    smartrecruiters = DRIVERS["smartrecruiters"]
+    base = "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/5ae57ad1"
+    assert smartrecruiters.confirmed(f"{base}/success?dcr_ci=Acme", "", form_shown=True)
+    assert not smartrecruiters.confirmed(f"{base}/screening?dcr_ci=Acme", "Application submitted!", form_shown=True)
+    assert smartrecruiters.confirmed(
+        f"{base}/screening", "Application submitted! Your application for Support Engineer at Acme has been submitted", form_shown=False
+    )
 
 
 def test_a_step_that_does_not_move_goes_to_the_agent_without_clicking_again(cv_file: Path, tmp_path: Path) -> None:

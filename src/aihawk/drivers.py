@@ -231,10 +231,26 @@ LEVER_FIELDS = (
 # carries the question in its `label` attribute and `required` on itself; the control is reached with a selector that goes
 # through the host ("spl-input#email-input >> input"). The phone field takes the national number: the dial code is its own
 # list. The city box and the dropzone that autofills from a resume are left alone.
+#
+# Its last step, "Preliminary questions", was recorded on 2026-12-05 and its shadow roots read on the live page:
+# sr-screening-questions-form draws each question in its own shadow root, as the same components, with the question's words in
+# a `span[slot=label-content]` child rather than in `label`. A text question is an spl-input (spl-textarea) with the
+# question's id; a yes or no question an spl-radio-group of spl-radio hosts, each with its option in `label`, picked by a
+# click on the host and marked with aria-checked; a box, like the consent box under the questions, an spl-checkbox whose
+# `value` is true once ticked. A list (spl-autocomplete), a file, a salary or a language question is not filled by code: when
+# required and empty it is named for the agent (SMARTRECRUITERS_UNFILLED).
 SMARTRECRUITERS_FIELDS = r"""(() => {
   const clean = t => String(t || '').replace(/[\u2731*]/g, '').replace(/\s+/g, ' ').trim();
   const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
-  const hostSelector = host => host.tagName.toLowerCase() + (host.id ? '#' + CSS.escape(host.id) : host.getAttribute('data-test') ? '[data-test="' + host.getAttribute('data-test') + '"]' : '');
+  const hostSelector = host => host.tagName.toLowerCase() + (host.id ? '#' + CSS.escape(host.id)
+    : host.getAttribute('data-test') ? '[data-test="' + host.getAttribute('data-test') + '"]'
+    : host.getAttribute('name') ? '[name="' + host.getAttribute('name') + '"]' : '');
+  // A long text (the consent box's) keeps its start and its end, where it names what it is (privacy notice).
+  const words = host => {
+    const slotted = host.querySelector(':scope > [slot=label-content]');
+    const text = clean(host.getAttribute('label') || (slotted && slotted.textContent) || '');
+    return text.length > 200 ? text.slice(0, 120) + ' ... ' + text.slice(-75) : text;
+  };
   const fields = [];
   // `within` is the component whose shadow root is walked: a box inside a city or phone component is that component's.
   const walk = (root, within) => {
@@ -242,17 +258,23 @@ SMARTRECRUITERS_FIELDS = r"""(() => {
       if (!host.shadowRoot) continue;
       const tag = host.tagName.toLowerCase();
       if (tag === 'spl-select-option' || tag === 'spl-dropdown-item') continue;
-      const label = clean(host.getAttribute('label') || '');
+      const label = words(host);
       const required = host.hasAttribute('required') && host.getAttribute('required') !== 'false';
-      if ((tag === 'spl-input' || tag === 'spl-textarea') && !within && host.id) {
+      if (tag === 'spl-radio-group' && !within && label && shown(host)) {
+        const options = Array.from(host.querySelectorAll(':scope > spl-radio')).filter(radio => radio.id)
+          .map(radio => ({ label: clean(radio.getAttribute('label') || radio.textContent), selector: hostSelector(radio), checked: radio.getAttribute('aria-checked') === 'true' }));
+        if (options.length) fields.push({ kind: 'radio', label: label.slice(0, 200), selector: '', required, options, now: options.filter(o => o.checked).map(o => o.label).join(' | ') });
+      } else if (tag === 'spl-checkbox' && !within && label && shown(host) && hostSelector(host) !== tag) {
+        fields.push({ kind: 'checkbox', label: label.slice(0, 200), selector: hostSelector(host), required, now: host.value === true || host.getAttribute('aria-checked') === 'true' ? 'yes' : '' });
+      } else if ((tag === 'spl-input' || tag === 'spl-textarea') && !within && host.id) {
         const control = host.shadowRoot.querySelector('input, textarea');
         if (control && label && shown(host))
           fields.push({ kind: tag === 'spl-textarea' ? 'textarea' : 'text', label: label.slice(0, 200), selector: hostSelector(host) + ' >> ' + control.tagName.toLowerCase(), required, now: control.value || '' });
-      } else if (tag === 'spl-phone-field' && host.id) {
+      } else if (tag === 'spl-phone-field' && host.id && shown(host)) {
         const inner = host.shadowRoot.querySelector('spl-input');
         const control = inner && inner.shadowRoot && inner.shadowRoot.querySelector('input');
         if (control) fields.push({ kind: 'text', national: true, label: label || 'Phone number', selector: hostSelector(host) + ' >> input[type=tel]', required, now: control.value || '' });
-      } else if (tag === 'spl-dropzone' && host.getAttribute('data-test') === 'resume-upload') {
+      } else if (tag === 'spl-dropzone' && host.getAttribute('data-test') === 'resume-upload' && shown(host)) {
         const control = host.shadowRoot.querySelector('input[type=file]');
         const named = /\.(pdf|docx?|txt|rtf|odt)\b/i.test(host.innerText || '') ? 'attached' : '';
         if (control) fields.push({ kind: 'file', label: 'Resume', selector: hostSelector(host) + ' >> input[type=file]', required, opener: '', now: named || Array.from(control.files || []).map(f => f.name).join(', ') });
@@ -277,12 +299,42 @@ SMARTRECRUITERS_SUBMIT = r"""(() => {
   return host && (host.offsetWidth || host.offsetHeight) ? '[data-test=footer-submit] >> button' : '';
 })()"""
 
+# The required questions the page shows that hold no answer, in any shadow root: each component gives what it holds as its
+# `value` ("" or false or an empty list when nothing). A component that does not say (undefined) is not counted, nor the parts
+# the pass reads its own way (the resume dropzone, the phone field) or a box inside another component.
+SMARTRECRUITERS_UNFILLED = r"""(() => {
+  const clean = t => String(t || '').replace(/[✱*]/g, '').replace(/\s+/g, ' ').trim();
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const empty = [];
+  const walk = (root, within) => {
+    for (const host of root.querySelectorAll('*')) {
+      if (!host.shadowRoot) continue;
+      const tag = host.tagName.toLowerCase();
+      const required = host.hasAttribute('required') && host.getAttribute('required') !== 'false';
+      if (required && !within && tag.startsWith('spl-') && !['spl-button', 'spl-dropzone', 'spl-phone-field'].includes(tag) && shown(host)) {
+        const value = host.value;
+        if (value === '' || value === false || value === null || (Array.isArray(value) && !value.length)) {
+          const slotted = host.querySelector(':scope > [slot=label-content]');
+          empty.push(clean(host.getAttribute('label') || (slotted && slotted.textContent) || host.getAttribute('aria-label') || host.id).slice(0, 120));
+        }
+      }
+      walk(host.shadowRoot, within || (['spl-autocomplete', 'spl-phone-field', 'spl-multiselect-autocomplete'].includes(tag) ? tag : ''));
+    }
+  };
+  walk(document, '');
+  return empty;
+})()"""
+
 DRIVERS: dict[str, Driver] = {
-    # Not sure: the steps after the first ("Preliminary questions") have not been read from a live form yet, so the agent looks
-    # at the last step with every earlier one done.
+    # Sure: every question of "Preliminary questions" is read, or named for the agent when the pass cannot fill it. Sent, the
+    # page moves to .../success and says "Application submitted!".
     "smartrecruiters": Driver(
         "smartrecruiters",
         extra=SMARTRECRUITERS_FIELDS,
+        unfilled=SMARTRECRUITERS_UNFILLED,
+        sure=True,
+        done_urls=(r"/oneclick-ui/.*/success$",),
+        done_texts=(r"application submitted",),
         next=SMARTRECRUITERS_NEXT,
         submit=SMARTRECRUITERS_SUBMIT,
         steps=4,
