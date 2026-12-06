@@ -508,3 +508,76 @@ def test_the_driver_send_control_is_clicked_rather_than_the_host_the_agent_names
 
     clicks = asyncio.run(on_form("smartrecruiters_live", work))
     assert "[data-test='footer-submit']" not in clicks and clicks[-1] == "[data-test=footer-submit] >> button"
+
+
+ASHBY_JOB = Job("a", "Acme", "Support Specialist", "NYC", "https://jobs.ashbyhq.com/acme/1", "https://jobs.ashbyhq.com/acme/1/application", "")
+# Ashby's answers on 2026-12-05 with 8 of its forms open at once: a send turned away before anything was taken, and a send
+# refused for fields the page held empty though they showed their values. `times` sends go this way, then the form's own.
+TURN_AWAY = r"""times => {
+  let left = times;
+  document.addEventListener('click', event => {
+    if (left <= 0 || !event.target.closest('.ashby-application-form-submit-button')) return;
+    left -= 1;
+    event.stopImmediatePropagation();
+    document.body.dataset.refused = String(Number(document.body.dataset.refused || 0) + 1);
+    const box = document.createElement('div');
+    box.innerText = window.SAYS;
+    document.querySelector('#form').prepend(box);
+  }, true);
+}"""
+SAYS = "says => { window.SAYS = says; }"
+
+
+def test_an_ashby_page_that_takes_no_forms_for_now_ends_by_code(cv_file: Path, tmp_path: Path) -> None:
+    model = Model()
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        await page.evaluate("document.querySelector('#form').outerHTML = '<div id=form>Error: Application submission is unavailable at this time, please try again later.</div>'")
+        return await run_on_page(browser, [], model, "m", ASHBY_JOB, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+
+    outcome = asyncio.run(on_form("ashby_live", work))
+    assert outcome.status == "blocked" and outcome.reason == "site_busy"
+    assert model.requests == []
+
+
+def test_an_ashby_send_turned_away_by_the_site_is_blocked_as_busy_not_refused(cv_file: Path, tmp_path: Path, replies: Any) -> None:
+    model = Model()
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        await page.evaluate(SAYS, "We couldn't submit your application\nThere was a problem with the network connection.")
+        await page.evaluate(TURN_AWAY, 5)
+        outcome = await run_on_page(browser, [], model, "m", ASHBY_JOB, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+        return outcome, await page.evaluate("document.body.dataset.refused")
+
+    outcome, refused = asyncio.run(on_form("ashby_live", work))
+    assert outcome.status == "blocked" and outcome.reason == "site_busy"
+    assert "There was a problem with the network connection" in outcome.summary
+    # Read by code: no verifying model, no agent, and one click.
+    assert refused == "1" and verify_calls(model) == [] and model.agent_turns() == 0
+
+
+def test_fields_ashby_calls_empty_go_back_to_the_model_once_and_the_form_is_sent(cv_file: Path, tmp_path: Path, replies: Any) -> None:
+    from test_quick_fill import tool_call
+
+    model = Model([tool_call("finish_form", "c1", status="ready", summary="Typed the email again.", submit_selector=".ashby-application-form-submit-button", blocked_by="", made_account=False)])
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        await page.evaluate(SAYS, "Your form needs corrections\nMissing entry for required field: Name\nMissing entry for required field: Email")
+        await page.evaluate(TURN_AWAY, 1)
+        outcome = await run_on_page(browser, [], model, "m", ASHBY_JOB, CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+        return outcome, await page.evaluate("({refused: document.body.dataset.refused, sent: document.body.dataset.sent || ''})")
+
+    outcome, state = asyncio.run(on_form("ashby_live", work))
+    assert state == {"refused": "1", "sent": "1"}
+    assert outcome.status == "submitted"
+    told = next(request for request in model.requests if request.get("tools"))["messages"][1]["content"]
+    assert "Name (the page says it is empty); Email (the page says it is empty)" in told and "clear it and type it again" in told
+
+
+def test_ashby_names_what_it_holds_empty_and_when_it_is_busy() -> None:
+    ashby = DRIVERS["ashby"]
+    page = "Your form needs corrections\nMissing entry for required field: Resume\nMissing entry for required field: LinkedIn profile\nMissing entry for required field: Resume\n"
+    assert ashby.missing(page) == ["Resume", "LinkedIn profile"]
+    assert ashby.busy("ERROR\n\noriginal-cv.pdf failed to upload") == "original-cv.pdf failed to upload"
+    assert ashby.busy("Thank you for applying") == "" and ashby.missing("Thank you for applying") == []
+    assert DRIVERS["greenhouse"].missing(page) == [] and DRIVERS["greenhouse"].busy("failed to upload") == ""

@@ -70,6 +70,8 @@ TOO_LONG_A_FORM = "too_long"
 NO_CODE_REASON = "no_code"
 MAILBOX_SIGNED_OUT = "mailbox_signed_out"
 REFUSED_BY_FORM = "refused_by_form"
+# The site turned the form away for now (Ashby's "Application submission is unavailable at this time"): nothing was sent.
+SITE_BUSY = "site_busy"
 NEVER_CLICKED = "never_clicked"
 DRY_RUN = "dry_run"
 FORM_NOT_LOADED = "form_not_loaded"
@@ -96,6 +98,7 @@ WHY_NOT_SENT = {
     BROWSER_DID_NOT_OPEN: "the browser did not open",
     BROWSER_NOT_READY: "the browser took too long to start",
     REFUSED_BY_FORM: "the form refused it",
+    SITE_BUSY: "the site was busy and took nothing: try it again later",
     DRY_RUN: "it was a trial, nothing is sent",
     SKIPPED_AT_REVIEW: "you skipped it at review",
     REVIEW_TIMED_OUT: "no answer at review in time",
@@ -818,6 +821,8 @@ async def _read_result(
         form_shown = shown is None or getattr(shown, "isError", True) or tool_text(shown).strip() != "false"
         if evidence := driver.confirmed(address, text, form_shown):
             return text, {"outcome": "submitted", "evidence": f"{evidence} (read by code)"}
+        if said := "; ".join(driver.missing(text)) or driver.busy(text):
+            return text, {"outcome": "rejected", "evidence": f'the page says "{said}" (read by code)'}
     return text, await patiently(lambda: structured(client, model, verify_system(guidance), f"The page's address: {address}\n\n{text}", "submit_outcome", VERIFY_SCHEMA))
 
 
@@ -913,6 +918,15 @@ async def submit_and_verify(
     proof = Proof(at, url, verdict["outcome"], verdict["evidence"], text[:PAGE_CHARS], screenshot)
     if verdict["outcome"] == "submitted":
         return Outcome("submitted", f"{summary}\nConfirmed: {verdict['evidence']}", proof=proof)
+    if driver is not None:
+        # The vendor's own words decide what a model's reading would only call a refusal: the fields it holds empty go back to
+        # the model once (a field that shows its value may still be empty to the page), and a site that turned the send away
+        # for now took nothing, so the job may go again in a later batch.
+        if missing := driver.missing(text):
+            invalid = "; ".join(f"{name} (the page says it is empty)" for name in missing)
+            return Outcome("refused", f"the form refused it: {invalid}", proof, reason=REFUSED_BY_FORM, invalid=invalid)
+        if said := driver.busy(text):
+            return Outcome("blocked", f'{summary}\nNot sent: the site answered "{said}". Try it again later.', proof, reason=SITE_BUSY)
     if verdict["outcome"] == "rejected":
         return Outcome("refused", f"the form refused it: {verdict['evidence']}", proof, reason=REFUSED_BY_FORM)
     if never_clicked:
@@ -1205,7 +1219,8 @@ async def _run_on_page(
         # Nothing was sent, and the page says which fields it wants: the model gets one more turn on the form, then one more try.
         refusal = (
             f"{brief}\n\nYou filled this form and clicked send, but the page's own validation refused it: {sent.invalid}. Fix those "
-            "fields, then call finish_form again. A field that asks for an identifying number, code or street address, a third person's "
+            "fields, then call finish_form again. A field the page calls empty while it shows a value did not take it: clear it and "
+            "type it again, or attach the file again. A field that asks for an identifying number, code or street address, a third person's "
             "details, or a qualification, licence, clearance or past employer that the CV and the answers do not give ends the form "
             "as blocked, with that field named; any other field is worked out."
         )
@@ -1223,6 +1238,20 @@ async def _run_on_page(
     return replace(sent, made_account=report.made_account, steps=report.steps, invalid="")
 
 
+async def _turned_away(session: Browser, driver: Driver | None) -> Report | None:
+    """The form ended by code when the vendor's page shows, in its place, that the site takes no forms for now (Ashby's
+    "Application submission is unavailable at this time"); None when it shows nothing of the kind or cannot be read."""
+    if driver is None or not driver.busy_texts:
+        return None
+    try:
+        said = driver.busy(tool_text(await session.call_tool("browser_read_text", {"selector": "body"})))
+    except Exception:  # noqa: BLE001  A page that cannot be read is filled as before.
+        return None
+    if not said:
+        return None
+    return Report("blocked", f'The site shows "{said}" in place of its form: nothing was filled or sent. Try it again later.', blocked_by=SITE_BUSY)
+
+
 async def _first_fill(
     session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, traced: _Traced, guidance: str,
     page_rules: str, pictures: bool, typed_limit: int, quick: tuple[Path, str, Known | None] | None,
@@ -1233,6 +1262,8 @@ async def _first_fill(
         return await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
     cv_file, vendor, known = quick
     driver = driver_for(vendor)
+    if turned := await _turned_away(session, driver):
+        return turned
     clock = CLOCK.get() or _Clock()
     whole: Filled | None = None
     # The agent's work on a step of a form in steps that it ended with no send control: the code goes on to the next step.
@@ -1249,6 +1280,9 @@ async def _first_fill(
             break
         if filled is None:
             if whole is None:
+                # The pass found no form: a site that shows why in its place says so with no model.
+                if turned := await _turned_away(session, driver):
+                    return turned
                 return await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
             break
         if filled.asked_model:

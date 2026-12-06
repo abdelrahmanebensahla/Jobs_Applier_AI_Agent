@@ -46,6 +46,24 @@ class Driver:
     # A script `(wanted, first) => selector` naming the option to click in a list the vendor draws in shadow roots, for a
     # field its `extra` reads with `pick: true` (SmartRecruiters' city box); "" for the page-wide reading's own.
     pick: str = ""
+    # What the vendor's page says when it turns a form away for now, before or after the send: nothing was sent, and the same
+    # form may go another time. And its line naming a required field it holds empty, the field's name in group 1.
+    busy_texts: tuple[str, ...] = ()
+    missing_text: str = ""
+
+    def busy(self, text: str) -> str:
+        """The words of the page that say the site turned the form away for now, or "" when it says nothing of the kind."""
+        said = " ".join(text.split())
+        for pattern in self.busy_texts:
+            if found := re.search(pattern, said, re.IGNORECASE):
+                return found.group(0)
+        return ""
+
+    def missing(self, text: str) -> list[str]:
+        """The required fields the page says it holds empty after a send, by the names it gives them, each once."""
+        if not self.missing_text:
+            return []
+        return list(dict.fromkeys(name.strip() for name in re.findall(self.missing_text, text) if name.strip()))
 
     def confirmed(self, url: str, text: str, form_shown: bool) -> str:
         """The evidence that the page confirms a sent application, or "" when code cannot tell."""
@@ -510,6 +528,14 @@ DRIVERS: dict[str, Driver] = {
         unfilled=ASHBY_UNFILLED,
         sure=True,
         done_texts=(r"application was successfully submitted", r"thank(s| you) for applying"),
+        # Ashby's words on 2026-12-05, with 8 of its forms open at once: in place of the form, after the send, and beside an upload.
+        busy_texts=(
+            r"application submission is unavailable at this time",
+            r"there was a problem with the network connection",
+            r"\S+ failed to upload",
+        ),
+        # Under "Your form needs corrections", one line for each field: "Missing entry for required field: Email".
+        missing_text=r"Missing entry for required field: ([^\n]+)",
     ),
 }
 

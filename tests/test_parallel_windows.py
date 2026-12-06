@@ -102,8 +102,9 @@ def test_no_more_than_two_windows_on_one_vendors_site(home: Path, monkeypatch: p
 
 def test_max_per_site_lets_more_windows_share_one_vendors_site(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ashby = [stored(f"Ashby{n}", f"https://jobs.ashbyhq.com/firm{n}/{n}") for n in range(6)]
+    greenhouse = [stored(f"Greenhouse{n}", f"https://job-boards.greenhouse.io/firm{n}/jobs/{n}") for n in range(6)]
     windows = Windows()
-    send(home, ashby, windows, monkeypatch, "max_browsers: 8\nmax_per_site: 5\n")
+    send(home, greenhouse, windows, monkeypatch, "max_browsers: 8\nmax_per_site: 5\n")
     assert windows.most == 5
     # Still one window for any one company, however many the site may take.
     assert not room_for(stored("Ashby0", "https://jobs.ashbyhq.com/firm0/9"), ashby[:1], 8)
@@ -197,3 +198,12 @@ def test_max_browsers_is_5_unless_set(tmp_path: Path) -> None:
         (tmp_path / "aihawk.yaml").write_text(f"max_browsers: {wrong}\n", encoding="utf-8")
         with pytest.raises(ConfigError, match="max_browsers"):
             load_config(tmp_path)
+
+
+def test_ashby_takes_two_windows_at_most_whatever_max_per_site_says(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ashby = [stored(f"Ashby{n}", f"https://jobs.ashbyhq.com/firm{n}/{n}") for n in range(5)]
+    windows = Windows()
+    send(home, [*ashby, *LEVER], windows, monkeypatch, "max_browsers: 8\nmax_per_site: 8\n")
+    assert all(sum(company.startswith("Ashby") for company in together) <= 2 for together in windows.together)
+    assert any(sum(company.startswith("Lever") for company in together) == 3 for together in windows.together)
+    assert not room_for(ashby[2], ashby[:2], 8) and room_for(ashby[2], ashby[:1], 8)

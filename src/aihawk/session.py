@@ -562,9 +562,16 @@ WINDOW_MB = 700
 # What a window's copy of the profile leaves out: the lock of the browser that holds the original, and caches it rebuilds.
 
 
+# Vendors whose site turns forms away when more than this many are open at once from one address, whatever max_per_site says.
+# Ashby, with 8 open on 2026-12-05, answered "Application submission is unavailable at this time", lost uploads and the
+# fields already typed, and refused 28 of 37 sends in four minutes; with 2 open that morning it took 10 of 15.
+VENDOR_MOST = {"ashby": 2}
+
+
 def room_for(item: Stored, running: list[Stored], per_vendor: int = DEFAULT_MAX_PER_SITE) -> bool:
     """Whether `item` can start beside the applications `running`: none of them for its company or on its company's own site,
-    and fewer than `per_vendor` on its vendor's. A site no vendor is known for is the company's own."""
+    and fewer than `per_vendor` on its vendor's (fewer than VENDOR_MOST's, for a vendor named there). A site no vendor is known
+    for is the company's own."""
     def company(stored: Stored) -> str:
         return " ".join(stored.job.company.lower().split())
 
@@ -572,7 +579,8 @@ def room_for(item: Stored, running: list[Stored], per_vendor: int = DEFAULT_MAX_
     vendor = vendor_of(host)
     if any(company(other) == company(item) or site_of(other.job.url) == host and vendor == "other" for other in running):
         return False
-    return vendor == "other" or sum(vendor_of(site_of(other.job.url)) == vendor for other in running) < per_vendor
+    most = min(per_vendor, VENDOR_MOST.get(vendor, per_vendor))
+    return vendor == "other" or sum(vendor_of(site_of(other.job.url)) == vendor for other in running) < most
 
 
 def free_memory_mb() -> int | None:
