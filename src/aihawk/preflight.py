@@ -56,6 +56,9 @@ WALLED = (
     ("jobicy.com", "/jobs/", "Jobicy", "jobicy"),
     ("successfactors.com", "", "SuccessFactors", "successfactors"),
     ("successfactors.eu", "", "SuccessFactors", "successfactors"),
+    # Eightfold's own apply flow (Microsoft's, Micron's, Qualcomm's, Northrop Grumman's careers sites): an account first, then
+    # steps no try got through. On 2026-12-05, 25 tries: 11 stopped at its sign-in, 14 ran to 0.9 to 1.5 million tokens each.
+    ("eightfold.ai", "", "Eightfold", "eightfold"),
 )
 # Boards that list other companies' jobs, whose posting answers 404 or 410 once it is gone.
 BOARDS = ("builtin.com", "welcometothejungle.com", "himalayas.app", "getonbrd.com")
@@ -69,6 +72,10 @@ BUILTIN_SAVE = "handler=HandleSaveNewUser"
 GONE = re.compile(r"(?:page|job|posting)[-_]?not[-_]?found|missing[-_]job|jobnotfound|/404(?:\.html?)?(?:$|[/?])|error=404", re.I)
 # Words in an address that is a sign-in page.
 SIGN_IN = ("login", "log-in", "signin", "sign-in", "signup", "sign-up", "auth")
+# An Eightfold posting's address, and its public answer about it: `apply_redirect_url` when the employer's form is elsewhere
+# (Morgan Stanley's on Workday), 404 once the posting is gone.
+EIGHTFOLD_JOB = re.compile(r"/careers/job/(\d+)")
+EIGHTFOLD_API = "https://{host}/api/apply/v2/jobs/{id}"
 
 
 @dataclass(frozen=True)
@@ -195,10 +202,32 @@ async def _careers_page(client: httpx.AsyncClient, url: str, walled_sites: str |
     return Route(url)
 
 
+async def _eightfold(client: httpx.AsyncClient, url: str) -> Route | None:
+    """An Eightfold posting, by its public answer: the employer's form where Eightfold sends its Apply button, or closed once it
+    is gone; None when the answer says neither."""
+    host = _host(url)
+    if not (_on(host, "eightfold.ai") and (found := EIGHTFOLD_JOB.search(urlsplit(url).path))):
+        return None
+    answer = await client.get(EIGHTFOLD_API.format(host=host, id=found.group(1)), headers={"Accept": "application/json"})
+    if answer.status_code in (404, 410):
+        return Route(url, CLOSED, "The posting is gone from the company's site: it was not opened.")
+    if answer.status_code != 200:
+        return None
+    try:
+        target = answer.json().get("apply_redirect_url")
+    except ValueError:
+        return None
+    if isinstance(target, str) and target.startswith("https://") and not _on(_host(target), "eightfold.ai"):
+        return Route(target)
+    return None
+
+
 async def _resolve(
     client: httpx.AsyncClient, url: str, walled_sites: str | Mapping[str, str], job: Job | None, person: Person | None,
 ) -> Route:
     host = _host(url)
+    if (found := await _eightfold(client, url)) is not None:
+        return found
     if left_for_you(url, walled_sites):
         # A site with an account of its own: the same posting on the employer's own board needs none.
         if job is not None and (found := await on_employer_board(client, job.company, job.title, job.description)):
@@ -222,6 +251,8 @@ def _asks(url: str, walled_sites: str | Mapping[str, str], job: Job | None) -> b
     """Whether anything is to be asked of the network before the browser opens for `url`: a board, a company's own careers
     page, or a walled site whose posting may be on the employer's own board."""
     host = _host(url)
+    if _on(host, "eightfold.ai"):
+        return True
     if left_for_you(url, walled_sites):
         return job is not None
     if any(_on(host, board) for board in BOARDS):

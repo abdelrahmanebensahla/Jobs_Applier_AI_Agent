@@ -371,3 +371,26 @@ def test_a_board_posting_that_redirects_to_a_missing_job_page_is_closed() -> Non
     gone = "https://himalayas.app/jobs?from=missing-job"
     found, _ = asked_with(himalayas, {himalayas: redirect(gone), gone: httpx.Response(200, text="<html></html>")}, job=None)
     assert found.stop == CLOSED
+
+
+def test_an_eightfold_posting_goes_to_the_form_its_apply_button_names_or_is_left_for_the_person() -> None:
+    page = "https://morganstanley.eightfold.ai/careers/job/549799478220"
+    api = "https://morganstanley.eightfold.ai/api/apply/v2/jobs/549799478220"
+    workday = "https://ms.wd5.myworkdayjobs.com/External/job/New-York/Senior-Java-Software-Engineer_PT-JR041827/apply?src=Eightfold"
+    tries_workday = {"*": "needs_you", "workday": "try"}
+    found, asked = asked_with(page, {api: httpx.Response(200, json={"id": 549799478220, "apply_redirect_url": workday})}, tries_workday)
+    assert found == Route(workday) and asked[0] == api
+    # Eightfold's own apply flow wants an account first (Microsoft's), and no try got through it: left for the person.
+    page, api = "https://microsoft.eightfold.ai/careers/job/1970393556939574", "https://microsoft.eightfold.ai/api/apply/v2/jobs/1970393556939574"
+    own = {api: httpx.Response(200, json={"id": 1970393556939574, "canonicalPositionUrl": "https://apply.careers.microsoft.com/careers/job/1970393556939574"})}
+    found, _ = asked_with(page, own, tries_workday)
+    assert found.stop == NEEDS_YOU and "Eightfold" in found.words and walled(page) == "Eightfold"
+    assert asked_with(page, own, {"*": "needs_you", "eightfold": "try"})[0] == Route(page)
+    # Gone: Eightfold answers 404 for its id.
+    found, _ = asked_with(page, {api: httpx.Response(404, json={"message": "Job with ID 1970393556939574 not found"})}, tries_workday)
+    assert found.stop == CLOSED
+
+
+def test_eightfold_can_be_named_in_walled_sites(tmp_path: Path) -> None:
+    (tmp_path / "aihawk.yaml").write_text("walled_sites: {eightfold: try}\n", encoding="utf-8")
+    assert load_config(tmp_path).walled_sites["eightfold"] == "try"
