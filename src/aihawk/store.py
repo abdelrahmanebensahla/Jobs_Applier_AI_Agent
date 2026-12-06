@@ -14,6 +14,7 @@ from pathlib import Path
 
 from aihawk.database import Job, posting_keys
 from aihawk.known import Learned, words
+from aihawk.replay import Script
 from aihawk.secret import is_sealed, seal, unseal
 
 SCHEMA = """
@@ -130,6 +131,26 @@ CREATE TABLE IF NOT EXISTS answers (
     updated TEXT NOT NULL
 )
 """
+
+# How a form was filled on a site with no fill script, kept to fill the next one there with no model (replay.py). A row is
+# pending (kept = 0) from the moment its form is ready to send until its application ends, like an answer. `shape` is the labels
+# of its first page. A replayed script set aside (demoted) is not replayed again.
+SCRIPTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS learned_scripts (
+    id INTEGER PRIMARY KEY,
+    site TEXT NOT NULL,
+    shape TEXT NOT NULL,
+    body TEXT NOT NULL,
+    successes INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    demoted INTEGER NOT NULL DEFAULT 0,
+    job_id TEXT NOT NULL,
+    kept INTEGER NOT NULL DEFAULT 0,
+    updated TEXT NOT NULL
+)
+"""
+# A replayed script set aside after this many failures in a row.
+DEMOTED_AT = 2
 
 # What the model answered on a form, kept to answer the same question again without it (known.py). A row is pending (kept = 0)
 # from the moment the form is filled until its application ends: kept when it was sent, dropped otherwise.
@@ -301,8 +322,12 @@ class Store:
         self._db.execute(USAGE_SCHEMA)
         self._db.execute(OUTREACH_SCHEMA)
         self._db.execute(LEARNED_SCHEMA)
+        self._db.execute(SCRIPTS_SCHEMA)
+        # The script replayed on each application running now, by its job: settled with its outcome (settle_scripts).
+        self._replayed: dict[str, int] = {}
         # Answers left pending by an application that never ended (the app was closed during it) are not kept.
         self._db.execute("DELETE FROM learned_answers WHERE kept = 0")
+        self._db.execute("DELETE FROM learned_scripts WHERE kept = 0")
         self._db.execute("CREATE INDEX IF NOT EXISTS resume_variants_job ON resume_variants (job_id)")
         # A store from before the cost was kept gets the column; the rows keep their nulls.
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
@@ -552,7 +577,10 @@ class Store:
         return [Learned(row["question"], row["answer"], row["kind"], row["company"], bool(row["tailored"])) for row in rows]
 
     def learn(self, job_id: str, answers: list[Learned]) -> None:
-        """A form's answers, pending until its application ends (settle_learned)."""
+        """A form's answers, pending until its application ends (settle_learned). A question the form has an answer pending
+        for already (the quick pass's, then the agent's on the same field) is kept once, its first answer."""
+        pending = {row[0] for row in self._db.execute("SELECT norm FROM learned_answers WHERE job_id = ? AND kept = 0", (job_id,))}
+        answers = [item for item in answers if words(item.question) not in pending and not pending.add(words(item.question))]
         self._db.executemany(
             "INSERT INTO learned_answers (question, norm, kind, answer, company, tailored, job_id, kept, updated) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
             [(item.question, words(item.question), item.kind, item.answer, item.company, int(item.tailored), job_id, _now()) for item in answers],
@@ -586,6 +614,77 @@ class Store:
             cursor = self._db.execute("DELETE FROM learned_answers WHERE norm = ?", (words(question),))
         else:
             cursor = self._db.execute("DELETE FROM learned_answers")
+        self._db.commit()
+        return cursor.rowcount
+
+    # How forms were filled on sites with no fill script, to fill them again with no model (replay.py).
+    def scripts(self, site: str) -> list[Script]:
+        """The site's kept scripts that are not set aside, the most sent with first."""
+        rows = self._db.execute(
+            "SELECT id, body, successes, failures FROM learned_scripts WHERE site = ? AND kept = 1 AND demoted = 0 ORDER BY successes DESC, id DESC",
+            (site,),
+        ).fetchall()
+        return [script for row in rows if (script := Script.from_json(site, row["body"], row["id"], row["successes"], row["failures"]))]
+
+    def keep_script(self, job_id: str, script: Script) -> None:
+        """A form's script, pending until its application ends; the latest one, when the form was made ready again."""
+        self._db.execute("DELETE FROM learned_scripts WHERE job_id = ? AND kept = 0", (job_id,))
+        self._db.execute(
+            "INSERT INTO learned_scripts (site, shape, body, job_id, kept, updated) VALUES (?, ?, ?, ?, 0, ?)",
+            (script.site, script.shape, script.to_json(), job_id, _now()),
+        )
+        self._db.commit()
+
+    def used_script(self, job_id: str, script_id: int) -> None:
+        """That the form of `job_id` was replayed from the script `script_id`."""
+        self._replayed[job_id] = script_id
+
+    def settle_scripts(self, job_id: str, sent: bool, form_fault: bool = False) -> str:
+        """A form's pending script and the one replayed on it, settled with how its application ended. Sent: the pending
+        script is kept, in place of the replayed one or of the site's script of the same shape, with one more success and no
+        failures. Not sent: the pending one is dropped, and when the form itself went wrong (`form_fault`) the replayed one
+        counts a failure, set aside at DEMOTED_AT in a row. What happened, in a word: kept, improved, demoted or nothing."""
+        used = self._replayed.pop(job_id, None)
+        pending = self._db.execute("SELECT id, site, shape, body FROM learned_scripts WHERE job_id = ? AND kept = 0", (job_id,)).fetchone()
+        what = ""
+        if sent:
+            if pending is not None:
+                same = used
+                if same is None and (row := self._db.execute(
+                    "SELECT id FROM learned_scripts WHERE site = ? AND shape = ? AND kept = 1 ORDER BY id DESC", (pending["site"], pending["shape"])
+                ).fetchone()):
+                    same = row["id"]
+                if same is not None:
+                    self._db.execute(
+                        "UPDATE learned_scripts SET body = ?, shape = ?, successes = successes + 1, failures = 0, demoted = 0, updated = ? WHERE id = ?",
+                        (pending["body"], pending["shape"], _now(), same),
+                    )
+                    self._db.execute("DELETE FROM learned_scripts WHERE id = ?", (pending["id"],))
+                    what = "improved"
+                else:
+                    self._db.execute("UPDATE learned_scripts SET kept = 1, successes = 1, updated = ? WHERE id = ?", (_now(), pending["id"]))
+                    what = "kept"
+            elif used is not None:
+                self._db.execute("UPDATE learned_scripts SET successes = successes + 1, failures = 0, updated = ? WHERE id = ?", (_now(), used))
+                what = "improved"
+        else:
+            self._db.execute("DELETE FROM learned_scripts WHERE job_id = ? AND kept = 0", (job_id,))
+            if used is not None and form_fault:
+                self._db.execute(
+                    "UPDATE learned_scripts SET failures = failures + 1, demoted = (failures + 1 >= ?), updated = ? WHERE id = ?",
+                    (DEMOTED_AT, _now(), used),
+                )
+                row = self._db.execute("SELECT demoted FROM learned_scripts WHERE id = ?", (used,)).fetchone()
+                what = "demoted" if row and row["demoted"] else ""
+        self._db.commit()
+        return what
+
+    def forget_scripts(self, site: str = "") -> int:
+        """Kept scripts forgotten: the site's, or every one. How many."""
+        if site:
+            cursor = self._db.execute("DELETE FROM learned_scripts WHERE site = ?", (site,))
+        else:
+            cursor = self._db.execute("DELETE FROM learned_scripts")
         self._db.commit()
         return cursor.rowcount
 

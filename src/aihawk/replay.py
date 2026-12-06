@@ -1,0 +1,399 @@
+"""Forms the agent filled on a site with no fill script, kept so that the next form there is filled again with no model.
+
+A site with a driver (drivers.py) is filled by code from the start. On any other site the agent drives the whole form, turn
+by turn. When such a form is sent, what was done on it is kept as a script for the site: page after page, the fields by
+their labels with where each answer came from, the control that went on to the next page by its words, and the send
+control by its words. Never a page position or an employer's own selector, which change from one employer to the next.
+
+On the next form there, the script whose first page looks most like the page shown is replayed first: each field the page
+shows under a label the script knows is filled as it was, each page is left by the control with the same words, and the
+form goes to the agent only for what the script did not cover, named. A form the replay filled to the end, with nothing
+required left and the send control found, needs no agent at all.
+
+What an answer is, is never kept where it can be had again: a standard field (name, email, work authorization) is answered
+by rule from the person's answers on every form, a question met before from the answers kept for it (known.py). The script
+keeps a value only for what the agent worked out itself, and only where the same label asks the same question again:
+
+- never for work authorization, visas or sponsorship, which come only from the person's answers;
+- never for a question written for one company ("why us?"), a text that names the company, or an answer that goes stale
+  (a salary, a start date);
+- a file only when it is the CV, never a photo or any other file.
+
+A script is kept when its application was sent and confirmed (session.py settles it like the answers). A script replayed
+on a form that then failed for the form's sake counts a failure; at two in a row it is set aside, and the agent's next sent
+form there makes a new one. The scripts live in the person's store, beside their answers, never in the repository.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from aihawk.known import LOOKS_LIKE_DATE, PERISHABLE, Known, Learned, words
+from aihawk.quickfill import CSS_PATH, FORM_FIELDS, _fill_one, _json, _settled, read_fields
+
+# How alike the first page must be to a script's first page, by the labels the two share, for the script to be replayed.
+SAME_FORM = 0.6
+# How long a page is given to draw the next one after the replay clicks its way on.
+PAGE_SETTLE_S = 1.5
+# A text longer than this is not kept as an answer to replay.
+LONGEST_KEPT = 1000
+# The outcomes that say the form itself went wrong, which count against a script that was replayed on it. A captcha, a
+# login, a closed posting, a busy site or the person's skip says nothing about the script.
+FORM_FAULTS = frozenset({"refused_by_form", "stuck", "too_long", "other", "never_clicked", "broken_page"})
+
+# A question about the right to work, a visa or sponsorship: answered only from the person's answers, never from a script.
+WORK_RIGHTS = re.compile(
+    r"\b(sponsor\w*|visas?|authori[sz]\w*|eligib\w* to work|right to work|legally (able|permitted|allowed)|work permit|"
+    r"citizen\w*|immigration|green card|h ?1 ?b)\b"
+)
+
+# The browser tools that change the page: a click that went on to another page is settled before the next of them.
+ACTIONS = frozenset({"browser_click", "browser_click_at", "browser_type", "browser_select_option", "browser_upload_files", "browser_press_key", "browser_navigate"})
+
+# What a selector names, when it is a control a person clicks to go somewhere (a button or a link, not a field, an option or
+# a choice in a list): its words and its role. null when nothing is found.
+DESCRIBE = r"""(selector => {
+  let el = null;
+  try { el = document.querySelector(selector); } catch (error) { return null; }
+  if (!el) return null;
+  const clean = t => String(t || '').replace(/\s+/g, ' ').trim();
+  const control = el.closest('button, a[href], [role=button], [role=link], input[type=submit], input[type=button]');
+  if (!control || control.closest('[role=listbox], [role=option], [role=radiogroup], [role=menu], [role=combobox], label')) return { control: false };
+  const text = clean(control.innerText || control.value || control.getAttribute('aria-label') || control.title).slice(0, 80);
+  const tag = control.tagName.toLowerCase();
+  return { control: !!text, text, role: control.getAttribute('role') || (tag === 'a' ? 'link' : 'button') };
+})"""
+
+# The one control shown with these words, by its selector; the first when there are several ("Apply" at the top of a posting
+# and at its foot); "" when none is.
+FIND_CONTROL = (
+    "((text, role) => {"
+    + CSS_PATH
+    + r"""
+  const clean = t => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const wanted = clean(text);
+  const all = Array.from(document.querySelectorAll('button, a[href], [role=button], [role=link], input[type=submit], input[type=button]'))
+    .filter(el => shown(el) && !el.disabled && clean(el.innerText || el.value || el.getAttribute('aria-label') || el.title).slice(0, 80) === wanted);
+  const same = all.filter(el => (el.getAttribute('role') || (el.tagName === 'A' ? 'link' : 'button')) === role);
+  const found = same.length ? same : all;
+  return found.length ? cssPath(found[0]) : '';
+})"""
+)
+
+ADDRESS = "location.href"
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One field as the script fills it: its label and kind, where its answer comes from ("rule" and "memory" from the
+    person's answers and the answers kept, "cv" the CV file, "agent" the value kept here), and that value."""
+
+    label: str
+    kind: str
+    source: str
+    value: str = ""
+
+
+@dataclass(frozen=True)
+class Control:
+    """A control the script clicks, by its words and its role."""
+
+    text: str
+    role: str = "button"
+
+
+@dataclass(frozen=True)
+class Page:
+    """One page of a form: the labels of every field it showed, the fields the script fills, and the control that went on."""
+
+    labels: tuple[str, ...] = ()
+    entries: tuple[Entry, ...] = ()
+    go: Control | None = None
+
+
+@dataclass(frozen=True)
+class Script:
+    """A form as it was filled on one site, page by page, and its send control."""
+
+    site: str
+    pages: tuple[Page, ...]
+    submit: Control
+    id: int = 0
+    successes: int = 0
+    failures: int = 0
+
+    @property
+    def shape(self) -> str:
+        """What tells one form on the site from another: the labels of its first page."""
+        return "|".join(sorted(set(self.pages[0].labels))) if self.pages else ""
+
+    def to_json(self) -> str:
+        return json.dumps({"pages": [asdict(page) for page in self.pages], "submit": asdict(self.submit)}, ensure_ascii=False)
+
+    @classmethod
+    def from_json(cls, site: str, text: str, id: int = 0, successes: int = 0, failures: int = 0) -> Script | None:
+        try:
+            body = json.loads(text)
+            pages = tuple(
+                Page(
+                    tuple(str(label) for label in page.get("labels") or ()),
+                    tuple(Entry(**entry) for entry in page.get("entries") or ()),
+                    Control(**page["go"]) if page.get("go") else None,
+                )
+                for page in body["pages"]
+            )
+            return cls(site, pages, Control(**body["submit"]), id, successes, failures)
+        except (ValueError, KeyError, TypeError):
+            return None
+
+
+class Book(Protocol):
+    """Where the scripts are kept (the store): read before a form, written once it is filled, settled when it ends."""
+
+    def scripts(self, site: str) -> list[Script]: ...
+
+    def keep_script(self, job_id: str, script: Script) -> None: ...
+
+    def used_script(self, job_id: str, script_id: int) -> None: ...
+
+
+# The scripts of the application running in this task, set by the session; None where nothing is kept (tests, a trial).
+BOOK: ContextVar[Book | None] = ContextVar("BOOK", default=None)
+
+
+def _labels(fields: list[dict[str, Any]]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(words(str(item.get("label") or "")) for item in fields if item.get("label")))
+
+
+def _names_company(value: str, company: str) -> bool:
+    return len(words(company)) >= 3 and words(company) in words(value)
+
+
+def entry_of(item: dict[str, Any], known: Known, cv_file: Path) -> Entry | None:
+    """How a filled field is kept in a script; None for one the script leaves to the agent next time (see the module)."""
+    label, kind, now = str(item.get("label") or "").strip(), str(item.get("kind") or ""), str(item.get("now") or "").strip()
+    if not label or not now or not kind:
+        return None
+    if kind == "file":
+        return Entry(label, kind, "cv") if cv_file.name in now else None
+    question = words(label)
+    if WORK_RIGHTS.search(question):
+        # Answered by rule from the person's answers, or not at all.
+        return Entry(label, kind, "rule") if known.standard(item) is not None else None
+    if known.standard(item) is not None:
+        return Entry(label, kind, "rule")
+    if known.recalled(item) is not None:
+        return Entry(label, kind, "memory")
+    if kind == "checkbox":
+        # A box ticked: its label is what it agrees to, and "notice" there is a privacy notice, not a notice period.
+        return Entry(label, kind, "agent", "yes")
+    if PERISHABLE.search(question) or LOOKS_LIKE_DATE.search(now) or len(now) > LONGEST_KEPT:
+        return None
+    if kind in ("text", "textarea") and (known.tailored(label) or _names_company(now, known.company)):
+        return None
+    return Entry(label, kind, "agent", now)
+
+
+def learned_from(fields: list[dict[str, Any]], known: Known) -> list[Learned]:
+    """The answers on a filled form that no rule and no kept answer gave: the agent's own, to keep as the quick pass keeps the
+    model's (known.keeps), pending until the form is sent. Work authorization and sponsorship are never kept."""
+    kept = []
+    for item in fields:
+        now = str(item.get("now") or "").strip()
+        if not now or item.get("kind") not in ("text", "textarea", "select", "radio", "checkboxes"):
+            continue
+        if WORK_RIGHTS.search(words(str(item.get("label") or ""))):
+            continue
+        if known.standard(item) is not None or known.recalled(item) is not None:
+            continue
+        if (learned := known.keeps(item, now)) is not None:
+            kept.append(learned)
+    return kept
+
+
+async def _address(session: Any) -> str:
+    found = await _json(session, ADDRESS)
+    return found if isinstance(found, str) else ""
+
+
+async def _fields_now(session: Any) -> list[dict[str, Any]]:
+    """The page's fields as they are, read with no dropdown opened."""
+    fields = await _json(session, FORM_FIELDS)
+    return [item for item in fields if isinstance(item, dict) and item.get("kind")] if isinstance(fields, list) else []
+
+
+async def fields_now(session: Any, extra: str = "") -> list[dict[str, Any]]:
+    """The fields of a filled form as they stand, a vendor's own controls read too (`extra`, drivers.py): nothing is clicked."""
+    return await read_fields(session, extra, open_lists=False)
+
+
+async def _describe(session: Any, selector: str) -> Control | None:
+    found = await _json(session, f"{DESCRIBE}({json.dumps(selector)})")
+    if isinstance(found, dict) and found.get("control") and found.get("text"):
+        return Control(str(found["text"]), str(found.get("role") or "button"))
+    return None
+
+
+async def find(session: Any, control: Control) -> str:
+    found = await _json(session, f"{FIND_CONTROL}({json.dumps(control.text)}, {json.dumps(control.role)})")
+    return found if isinstance(found, str) else ""
+
+
+class Recorder:
+    """The browser, with each page the form went through noted: before a click on a control that leads on, the fields as
+    the page held them; after it, whether another page came (the address or the fields changed). The script is made from
+    those pages and the last one when the form is ready to send."""
+
+    def __init__(self, session: Any) -> None:
+        self.session = session
+        self.pages: list[tuple[list[dict[str, Any]], Control]] = []
+        self._pending: tuple[Control, list[dict[str, Any]], str] | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.session, name)
+
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        if name in ACTIONS:
+            await self._settle()
+        selector = str((arguments or {}).get("selector") or "")
+        clicked = name == "browser_click" and selector and not (arguments or {}).get("frame")
+        if clicked and (control := await _describe(self.session, selector)) is not None:
+            before, address = await _fields_now(self.session), await _address(self.session)
+            result = await self.session.call_tool(name, arguments)
+            if not getattr(result, "isError", True):
+                self._pending = (control, before, address)
+            return result
+        return await self.session.call_tool(name, arguments)
+
+    async def _settle(self) -> None:
+        """The click noted last, kept as the way off its page when another page came after it."""
+        if self._pending is None:
+            return
+        control, before, address = self._pending
+        self._pending = None
+        after = await _fields_now(self.session)
+        if await _address(self.session) != address or set(_labels(after)) != set(_labels(before)):
+            self.pages.append((before, control))
+
+    async def script(self, site: str, known: Known, cv_file: Path, submit_selector: str) -> Script | None:
+        """The form as it stands now, ready to send, as a script; None when its send control has no words to find it by."""
+        await self._settle()
+        submit = await _describe(self.session, submit_selector)
+        if submit is None:
+            return None
+        final = await _fields_now(self.session)
+        pages = [*self.pages, (final, None)]
+        return Script(
+            site,
+            tuple(
+                Page(_labels(fields), tuple(entry for item in fields if (entry := entry_of(item, known, cv_file)) is not None), go)
+                for fields, go in pages
+            ),
+            submit,
+        )
+
+
+def _alike(one: set[str], other: set[str]) -> float:
+    if not one and not other:
+        return 1.0
+    return len(one & other) / len(one | other)
+
+
+async def choose(session: Any, scripts: list[Script]) -> Script | None:
+    """The script whose first page is most like the page shown, when it is alike enough (SAME_FORM); a page with no fields
+    (a posting with its Apply button) matches a script that starts on such a page when that script's control is shown."""
+    if not scripts:
+        return None
+    shown = set(_labels(await _fields_now(session)))
+    best, score = None, 0.0
+    for script in scripts:
+        if not script.pages:
+            continue
+        alike = _alike(shown, set(script.pages[0].labels))
+        if not shown and not script.pages[0].labels and not (script.pages[0].go and await find(session, script.pages[0].go)):
+            alike = 0.0
+        if alike > score:
+            best, score = script, alike
+    return best if score >= SAME_FORM else None
+
+
+@dataclass
+class Replayed:
+    """What a replay did: the fields it filled, the required ones still empty, how many pages it went through, and the send
+    control when it reached the last page with nothing required left."""
+
+    done: list[tuple[str, str]] = field(default_factory=list)
+    left: list[str] = field(default_factory=list)
+    pages: int = 0
+    submit: str = ""
+    stopped: str = ""
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.submit) and not self.left and not self.stopped
+
+    def summary(self) -> str:
+        shown = "; ".join(f"{label}: {value}" for label, value in self.done)
+        return f"Filled {len(self.done)} fields from a form filled before on this site, over {self.pages} page(s). {shown}".rstrip()
+
+    def handover(self) -> str:
+        done = "\n".join(f"- {label}: {value}" for label, value in self.done) or "- nothing"
+        left = "\n".join(f"- {label}" for label in self.left) or "- nothing that AIHawk could see"
+        stopped = f"\n\nAIHawk stopped where {self.stopped}." if self.stopped else ""
+        return (
+            "\n\nAIHawk has already filled part of this form, as it filled one like it on this site before. These fields are "
+            f"done: leave them as they are.\n{done}\n\nStill to do:\n{left}{stopped}\n\nRead the page once, do only what is still "
+            "to do (every field the page still wants, and every page after this one), then call finish_form."
+        )
+
+
+def _value(entry: Entry) -> str | None:
+    if entry.source == "cv":
+        return "resume"
+    return entry.value if entry.source == "agent" and entry.value else None
+
+
+async def replay(session: Any, script: Script, known: Known, cv_file: Path, typed_limit: int = 0) -> Replayed:
+    """Fill the open form as `script` did (see the module). Each field is answered by rule or from the answers kept first,
+    as the quick pass does, and from the script only where neither answers it and its label and kind are the script's."""
+    done = Replayed()
+    for number, page in enumerate(script.pages):
+        done.pages = number + 1
+        fields = await read_fields(session)
+        if number and not fields and page.labels:
+            done.stopped = "the next page showed none of the fields expected"
+            break
+        known_here = {(words(entry.label), entry.kind): entry for entry in page.entries}
+        for item in fields:
+            if _settled(item):
+                continue
+            value = known.standard(item)
+            if value is None:
+                value = known.recalled(item)
+            if value is None and (entry := known_here.get((words(str(item.get("label") or "")), item["kind"]))) is not None:
+                value = _value(entry)
+            if value is None:
+                continue
+            filled, _ = await _fill_one(session, item, value, cv_file, typed_limit)
+            if filled:
+                done.done.append((str(item.get("label") or item["key"]), filled))
+        if page.go is None:
+            break
+        if not (onward := await find(session, page.go)):
+            done.stopped = f'no "{page.go.text}" control was shown to go on'
+            break
+        if getattr(await session.call_tool("browser_click", {"selector": onward}), "isError", True):
+            done.stopped = f'the "{page.go.text}" control did not take the click'
+            break
+        await asyncio.sleep(PAGE_SETTLE_S)
+    done.left = [str(item.get("label") or "a field with no label") for item in await _fields_now(session) if item.get("required") and not item.get("now")]
+    if not done.stopped and done.pages == len(script.pages):
+        done.submit = await find(session, script.submit)
+    return done

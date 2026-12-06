@@ -43,6 +43,7 @@ from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
 from aihawk.quickfill import QUICK_VENDORS, STRICT, SURE_VENDORS, Filled, quick_fill, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
+from aihawk.replay import BOOK, Book, Recorder, choose, fields_now, learned_from, replay
 from aihawk.signin import Account, SignIn, is_workday, workday
 from aihawk.store import Proof, safe_name
 from aihawk.telemetry import vendor_of
@@ -1156,7 +1157,14 @@ async def run_on_page(
             return Outcome("blocked", way_in.summary, made_account=way_in.made_account, reason=way_in.reason, steps=way_in.steps)
         if way_in.reached:
             brief += SIGNED_IN
-        outcome = await _run_on_page(session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit, gate, quick)
+        learning = None
+        if quick is None and (book := BOOK.get()) is not None:
+            # A site with no fill script: what is done on its form is noted, to fill the next one there with no model (replay.py).
+            session = Recorder(session)
+            learning = _Learning(vendor if vendor != "other" else site_of(job.apply_url), cv_file, job.id, book, session)
+        outcome = await _run_on_page(
+            session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit, gate, quick, known, learning,
+        )
         return replace(outcome, made_account=outcome.made_account or way_in.made_account) if way_in.made_account else outcome
     finally:
         CLOCK.reset(token)
@@ -1168,6 +1176,53 @@ SIGNED_IN = (
     "\n\nYou are signed in to this site already, with the account above (made just now if there was none): the form is open at "
     "its first step. Do not sign in, sign out or make an account."
 )
+
+
+@dataclass(frozen=True)
+class _Learning:
+    """A form on a site with no fill script: the site its scripts are kept under, the CV, the job, where scripts are kept and
+    the browser that notes what is done (replay.py)."""
+
+    site: str
+    cv_file: Path
+    job_id: str
+    book: Book
+    recorder: Recorder
+
+
+async def _keep(session: Browser, known: Known, learning: _Learning | None, submit_selector: str, extra: str, traced: _Traced) -> None:
+    """What the form ready to send teaches, kept pending until its application ends: the agent's own answers, as the quick
+    pass's are kept (known.py), and on a site with no fill script how the form was filled (replay.py). Never in the way of
+    the send: a page that cannot be read teaches nothing."""
+    try:
+        if known.memory is not None and known.job_id and (kept := learned_from(await fields_now(session, extra), known)):
+            known.memory.learn(known.job_id, kept)
+        if learning is not None and (script := await learning.recorder.script(learning.site, known, learning.cv_file, submit_selector)):
+            learning.book.keep_script(learning.job_id, script)
+            traced.note(f"== script noted for {learning.site}: {len(script.pages)} page(s), {sum(len(page.entries) for page in script.pages)} fields")
+    except Exception as error:  # noqa: BLE001
+        traced.note(f"== nothing kept from the form: {type(error).__name__}")
+
+
+async def _replayed(session: Browser, learning: _Learning, known: Known, typed_limit: int, traced: _Traced) -> tuple[Report | None, str]:
+    """The form filled from a script kept for its site (replay.py), before any model: a Report when it needs no agent, else
+    None and what the agent is told the replay did ("" when no script fits the page, or the replay failed)."""
+    try:
+        script = await choose(session, learning.book.scripts(learning.site))
+        if script is None:
+            return None, ""
+        learning.book.used_script(learning.job_id, script.id)
+        done = await replay(session, script, known, learning.cv_file, typed_limit)
+    except Exception as error:  # noqa: BLE001  The replay is a shortcut: when it fails, the agent fills the form as before.
+        traced.note(f"== replay failed, the agent fills the form: {type(error).__name__}")
+        return None, ""
+    traced.note(
+        f"== replay of the script kept for {learning.site} (sent {script.successes} times): {len(done.done)} fields over {done.pages} page(s), "
+        f"{len(done.left)} required left{f', stopped: {done.stopped}' if done.stopped else ''}{', ready to send' if done.ready else ''}"
+    )
+    if done.ready:
+        return Report("ready", done.summary(), done.submit, steps=1), ""
+    return None, done.handover()
 
 
 async def _way_in(session: Browser, vendor: str, account: Account | None, traced: _Traced) -> SignIn:
@@ -1189,14 +1244,14 @@ async def _way_in(session: Browser, vendor: str, account: Account | None, traced
 async def _run_on_page(
     session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, shot: Path, traced: _Traced, trial: bool,
     guidance: str, page_rules: str, pictures: bool, typed_limit: int, gate: tuple[Reviewer, int, Job] | None = None,
-    quick: tuple[Path, str] | None = None,
+    quick: tuple[Path, str] | None = None, known: Known | None = None, learning: _Learning | None = None,
 ) -> Outcome:
     async def refill(text: str, before: Report) -> Report:
         again = await fill_form(session, tools, client, model, text, guidance, page_rules, pictures, typed_limit)
         return replace(again, steps=before.steps + again.steps, made_account=before.made_account or again.made_account)
 
     driver = driver_for(quick[1]) if quick else None
-    report = await _first_fill(session, tools, client, model, brief, traced, guidance, page_rules, pictures, typed_limit, quick)
+    report = await _first_fill(session, tools, client, model, brief, traced, guidance, page_rules, pictures, typed_limit, quick, known, learning)
     traced.note(f"== finish_form: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
     if report.status == "ready" and driver is not None and driver.submit and (own := await _control(session, driver.submit)):
         # The agent may name a send control's host (SmartRecruiters' [data-test=footer-submit]): a click on it lands in the
@@ -1208,6 +1263,8 @@ async def _run_on_page(
         report, stopped = await _approved(session, report, lambda change, now: refill(brief + CHANGE_ASKED.format(change=change), now), gate, shot, traced)
         if stopped:
             return stopped
+    if known is not None:
+        await _keep(session, known, learning, report.submit_selector, driver.extra if driver else "", traced)
     if trial:
         # A trial of the flow: the form is filled and the send control named, and nothing leaves for the employer.
         url, screenshot = await _where(session, shot)
@@ -1234,6 +1291,8 @@ async def _run_on_page(
             report, stopped = await _approved(session, report, lambda change, now: refill(refusal + CHANGE_ASKED.format(change=change), now), gate, shot, traced)
             if stopped:
                 return stopped
+        if known is not None:
+            await _keep(session, known, learning, report.submit_selector, driver.extra if driver else "", traced)
         sent = await submit_and_verify(session, client, model, report.submit_selector, report.summary, guidance, shot, driver)
     return replace(sent, made_account=report.made_account, steps=report.steps, invalid="")
 
@@ -1254,11 +1313,20 @@ async def _turned_away(session: Browser, driver: Driver | None) -> Report | None
 
 async def _first_fill(
     session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, traced: _Traced, guidance: str,
-    page_rules: str, pictures: bool, typed_limit: int, quick: tuple[Path, str, Known | None] | None,
+    page_rules: str, pictures: bool, typed_limit: int, quick: tuple[Path, str, Known | None] | None, known: Known | None = None,
+    learning: _Learning | None = None,
 ) -> Report:
     """The form filled once: in one pass on a vendor's plain form (quickfill.py, `quick` being the CV to upload and the
-    vendor), the agent finishing what that left; by the agent alone on any other, or when the pass finds no form or fails."""
+    vendor), the agent finishing what that left; on any other, from a script kept for its site when one fits (replay.py),
+    the agent finishing what that left; by the agent alone otherwise, or when the pass finds no form or fails."""
     if quick is None:
+        if learning is not None and known is not None:
+            ready, told = await _replayed(session, learning, known, typed_limit, traced)
+            if ready is not None:
+                return ready
+            if told:
+                report = await fill_form(session, tools, client, model, brief + told, guidance, page_rules, pictures, typed_limit)
+                return replace(report, steps=report.steps + 1)
         return await fill_form(session, tools, client, model, brief, guidance, page_rules, pictures, typed_limit)
     cv_file, vendor, known = quick
     driver = driver_for(vendor)

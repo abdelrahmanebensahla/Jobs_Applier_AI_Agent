@@ -310,9 +310,10 @@ async def _json(session: Any, expression: str) -> Any:
         return None
 
 
-async def read_fields(session: Any, extra: str = "") -> list[dict[str, Any]]:
-    """The page's fields, each with a short key ("f1", "f2", ...), and the options of each custom dropdown opened and read.
-    `extra` is a vendor's script (drivers.py) that reads its own controls as more fields."""
+async def read_fields(session: Any, extra: str = "", open_lists: bool = True) -> list[dict[str, Any]]:
+    """The page's fields, each with a short key ("f1", "f2", ...), and the options of each custom dropdown opened and read
+    (none opened with `open_lists` False, to read a filled form as it stands). `extra` is a vendor's script (drivers.py) that
+    reads its own controls as more fields."""
     fields = await _json(session, FORM_FIELDS)
     if not isinstance(fields, list):
         return []
@@ -340,7 +341,7 @@ async def read_fields(session: Any, extra: str = "") -> list[dict[str, Any]]:
     opened = 0
     for number, item in enumerate(fields, 1):
         item["key"] = f"f{number}"
-        if item["kind"] == "choice" and not item.get("now") and opened < MOST_OPENED:
+        if open_lists and item["kind"] == "choice" and not item.get("now") and opened < MOST_OPENED:
             opened += 1
             if getattr(await session.call_tool("browser_click", {"selector": item["selector"]}), "isError", True):
                 continue

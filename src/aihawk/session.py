@@ -29,6 +29,7 @@ from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers
 from aihawk.quickfill import STRICT
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
 from aihawk.render import render_pdf, template_text
+from aihawk.replay import BOOK, FORM_FAULTS
 from aihawk.scoring import NOT_JUDGED, NotAnswering, basis, estimated_cost, fits, question, score
 from aihawk.signin import PROFILE_SKIPPED, Account, mailbox_reader
 from aihawk.store import SUBMITTED, Fit, Store, Stored, Variant, safe_name, write_applied
@@ -48,6 +49,11 @@ Log = Callable[[str], None]
 # What a posting that is clearly closed ends with, said before any browser is opened for it. Its reason is the one a browser that
 # finds the page closed gives, so a closed posting has one name however it was found out.
 CLOSED_WORDS = "This posting is closed: it was not opened."
+# What the person is told when a site's form was learned, or a learned one set aside (store.settle_scripts).
+SCRIPT_WORDS = {
+    "kept": "Learned how {host}'s form is filled: the next one there starts with no AI.",
+    "demoted": "The learned way to fill {host}'s form failed twice: the AI fills it again until a new one is learned.",
+}
 
 
 class Session:
@@ -472,6 +478,8 @@ class Session:
         strict = STRICT.set(self.config.strict_answers)
         # What the model answers on this form is kept for later forms once it is sent (aihawk.known).
         remembered = MEMORY.set(self.store)
+        # And on a site with no fill script, how its form was filled, to fill the next one there with no model (aihawk.replay).
+        scripted = BOOK.set(self.store)
         LIMITS.set(limits_for(vendor_of(host), self.config.max_form_turns, self.config.max_form_tokens))
         # Counted before the wait for the engine, so that the engine is either already coming (waited for) or not started.
         self.browsers += 1
@@ -492,7 +500,12 @@ class Session:
             NOTE.reset(told)
             STRICT.reset(strict)
             MEMORY.reset(remembered)
+            BOOK.reset(scripted)
         self.store.settle_learned(item.job.id, outcome.status in SUBMITTED)
+        # A script is kept only from a send the page confirmed; one replayed on a form that went wrong counts a failure.
+        settled = self.store.settle_scripts(item.job.id, outcome.status == "submitted", outcome.status not in SUBMITTED and outcome.reason in FORM_FAULTS)
+        if said := SCRIPT_WORDS.get(settled):
+            log(said.format(host=host))
         used = await self._record(item, host, outcome, mark)
         return self._ended(item, host, outcome, used, started, plugin, log)
 
