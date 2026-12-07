@@ -39,8 +39,8 @@ DEFAULT_MAX_BROWSERS = 5
 # How many of those windows may work on one application site's vendor at once (Greenhouse, Lever, Workday, Ashby...).
 DEFAULT_MAX_PER_SITE = 2
 # The most one form may take of the model before it is left for the person: turns, and tokens sent in all.
-DEFAULT_MAX_FORM_TURNS = 60
-DEFAULT_MAX_FORM_TOKENS = 1_500_000
+DEFAULT_MAX_FORM_TURNS = 40
+DEFAULT_MAX_FORM_TOKENS = 400_000
 # What is done with a site that wants its own sign-in before its form (Workday, Oracle, Y Combinator's Work at a Startup,
 # Wellfound, LinkedIn, Indeed): left for the person (needs_you), or tried like any other (try).
 WALLED_SITES = ("needs_you", "try")
