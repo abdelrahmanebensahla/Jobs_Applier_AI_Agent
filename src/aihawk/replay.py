@@ -19,6 +19,12 @@ keeps a value only for what the agent worked out itself, and only where the same
   (a salary, a start date);
 - a file only when it is the CV, never a photo or any other file.
 
+The way in is learned the same way: the pages before the form where the agent signed in or made an account (a page with a
+password field or a mailed code) are kept apart, as a "signin" or a "create" script for the site. A password is never kept,
+nor read off the page: its field is filled from the account password in the person's answers each time, and a mailed code
+is read from the mailbox by code (signin.mailbox_reader). The next form there goes through the way in with no model, and the
+agent starts on the form, signed in. A way-in script is kept once its form was filled, sent or not: the way in worked.
+
 A script is kept when its application was sent and confirmed (session.py settles it like the answers). A script replayed
 on a form that then failed for the form's sake counts a failure; at two in a row it is set aside, and the agent's next sent
 form there makes a new one. The scripts live in the person's store, beside their answers, never in the repository.
@@ -52,6 +58,14 @@ WORK_RIGHTS = re.compile(
     r"\b(sponsor\w*|visas?|authori[sz]\w*|eligib\w* to work|right to work|legally (able|permitted|allowed)|work permit|"
     r"citizen\w*|immigration|green card|h ?1 ?b)\b"
 )
+
+# A field that takes a code the site mailed or texted: its value is read anew each time, never kept.
+CODE_FIELD = re.compile(
+    r"\b(verification|verify|security|confirmation|one time|access|sms|email|login|sign in|\d digit)\s+(code|pin)\b|\b(passcode|otp)\b|^(enter\s+)?(the\s+|your\s+)?code$"
+)
+# What a way-in script is, by what it does: sign in to an account the site has, or make one.
+SIGN_IN, CREATE = "signin", "create"
+WAY_IN_KINDS = (SIGN_IN, CREATE)
 
 # The browser tools that change the page: a click that went on to another page is settled before the next of them.
 ACTIONS = frozenset({"browser_click", "browser_click_at", "browser_type", "browser_select_option", "browser_upload_files", "browser_press_key", "browser_navigate"})
@@ -93,7 +107,8 @@ ADDRESS = "location.href"
 @dataclass(frozen=True)
 class Entry:
     """One field as the script fills it: its label and kind, where its answer comes from ("rule" and "memory" from the
-    person's answers and the answers kept, "cv" the CV file, "agent" the value kept here), and that value."""
+    person's answers and the answers kept, "cv" the CV file, "agent" the value kept here, "password" the account password
+    and "mail_code" a code read from the mailbox, neither ever kept), and that value."""
 
     label: str
     kind: str
@@ -128,6 +143,8 @@ class Script:
     id: int = 0
     successes: int = 0
     failures: int = 0
+    # "form", or for the pages before it, SIGN_IN or CREATE.
+    kind: str = "form"
 
     @property
     def shape(self) -> str:
@@ -138,7 +155,7 @@ class Script:
         return json.dumps({"pages": [asdict(page) for page in self.pages], "submit": asdict(self.submit)}, ensure_ascii=False)
 
     @classmethod
-    def from_json(cls, site: str, text: str, id: int = 0, successes: int = 0, failures: int = 0) -> Script | None:
+    def from_json(cls, site: str, text: str, id: int = 0, successes: int = 0, failures: int = 0, kind: str = "form") -> Script | None:
         try:
             body = json.loads(text)
             pages = tuple(
@@ -149,7 +166,7 @@ class Script:
                 )
                 for page in body["pages"]
             )
-            return cls(site, pages, Control(**body["submit"]), id, successes, failures)
+            return cls(site, pages, Control(**body["submit"]), id, successes, failures, kind)
         except (ValueError, KeyError, TypeError):
             return None
 
@@ -157,11 +174,13 @@ class Script:
 class Book(Protocol):
     """Where the scripts are kept (the store): read before a form, written once it is filled, settled when it ends."""
 
-    def scripts(self, site: str) -> list[Script]: ...
+    def scripts(self, site: str, kind: str = "form") -> list[Script]: ...
 
     def keep_script(self, job_id: str, script: Script) -> None: ...
 
     def used_script(self, job_id: str, script_id: int) -> None: ...
+
+    def way_in_went(self, script_id: int, went: bool) -> None: ...
 
 
 # The scripts of the application running in this task, set by the session; None where nothing is kept (tests, a trial).
@@ -181,9 +200,13 @@ def entry_of(item: dict[str, Any], known: Known, cv_file: Path) -> Entry | None:
     label, kind, now = str(item.get("label") or "").strip(), str(item.get("kind") or ""), str(item.get("now") or "").strip()
     if not label or not now or not kind:
         return None
+    if item.get("secret"):
+        return Entry(label, kind, "password")
+    question = words(label)
+    if kind == "text" and CODE_FIELD.search(question):
+        return Entry(label, kind, "mail_code")
     if kind == "file":
         return Entry(label, kind, "cv") if cv_file.name in now else None
-    question = words(label)
     if WORK_RIGHTS.search(question):
         # Answered by rule from the person's answers, or not at all.
         return Entry(label, kind, "rule") if known.standard(item) is not None else None
@@ -209,7 +232,7 @@ def learned_from(fields: list[dict[str, Any]], known: Known) -> list[Learned]:
         now = str(item.get("now") or "").strip()
         if not now or item.get("kind") not in ("text", "textarea", "select", "radio", "checkboxes"):
             continue
-        if WORK_RIGHTS.search(words(str(item.get("label") or ""))):
+        if WORK_RIGHTS.search(words(str(item.get("label") or ""))) or item.get("secret") or CODE_FIELD.search(words(str(item.get("label") or ""))):
             continue
         if known.standard(item) is not None or known.recalled(item) is not None:
             continue
@@ -284,20 +307,39 @@ class Recorder:
 
     async def script(self, site: str, known: Known, cv_file: Path, submit_selector: str) -> Script | None:
         """The form as it stands now, ready to send, as a script; None when its send control has no words to find it by."""
+        return (await self.scripts(site, known, cv_file, submit_selector))[1]
+
+    async def scripts(self, site: str, known: Known, cv_file: Path, submit_selector: str) -> tuple[Script | None, Script | None]:
+        """The way in, when the agent went through one (see way_in_split), and the form from where it starts, as scripts."""
         await self._settle()
         submit = await _describe(self.session, submit_selector)
-        if submit is None:
-            return None
         final = await _fields_now(self.session)
-        pages = [*self.pages, (final, None)]
-        return Script(
-            site,
-            tuple(
-                Page(_labels(fields), tuple(entry for item in fields if (entry := entry_of(item, known, cv_file)) is not None), go)
-                for fields, go in pages
-            ),
-            submit,
-        )
+        pages = [
+            Page(_labels(fields), tuple(entry for item in fields if (entry := entry_of(item, known, cv_file)) is not None), go)
+            for fields, go in [*self.pages, (final, None)]
+        ]
+        cut = way_in_split(pages)
+        way_in = None
+        if cut and (last := pages[cut - 1].go) is not None:
+            kind = CREATE if any(sum(entry.source == "password" for entry in page.entries) >= 2 for page in pages[:cut]) else SIGN_IN
+            way_in = Script(site, tuple(pages[:cut]), last, kind=kind)
+        form = Script(site, tuple(pages[cut:]), submit) if submit is not None else None
+        return way_in, form
+
+
+def way_in_split(pages: list[Page]) -> int:
+    """How many of the first pages are the way in: up to the last page, before the form's own, that asked for a password or a
+    mailed code; 0 when none did."""
+    asked = [number for number, page in enumerate(pages[:-1]) if any(entry.source in ("password", "mail_code") for entry in page.entries)]
+    return asked[-1] + 1 if asked else 0
+
+
+@dataclass(frozen=True)
+class Secrets:
+    """What a way in is filled with that is never kept: the account password, and a reader of the code the site mails."""
+
+    password: str
+    code: Any = None  # async () -> str: the code, "" when none came
 
 
 def _alike(one: set[str], other: set[str]) -> float:
@@ -360,9 +402,10 @@ def _value(entry: Entry) -> str | None:
     return entry.value if entry.source == "agent" and entry.value else None
 
 
-async def replay(session: Any, script: Script, known: Known, cv_file: Path, typed_limit: int = 0) -> Replayed:
+async def replay(session: Any, script: Script, known: Known, cv_file: Path, typed_limit: int = 0, secrets: Secrets | None = None) -> Replayed:
     """Fill the open form as `script` did (see the module). Each field is answered by rule or from the answers kept first,
-    as the quick pass does, and from the script only where neither answers it and its label and kind are the script's."""
+    as the quick pass does, and from the script only where neither answers it and its label and kind are the script's. A
+    password and a mailed code come from `secrets` alone."""
     done = Replayed()
     for number, page in enumerate(script.pages):
         done.pages = number + 1
@@ -374,16 +417,28 @@ async def replay(session: Any, script: Script, known: Known, cv_file: Path, type
         for item in fields:
             if _settled(item):
                 continue
-            value = known.standard(item)
-            if value is None:
+            entry = known_here.get((words(str(item.get("label") or "")), item["kind"]))
+            secret = item.get("secret") or (entry is not None and entry.source in ("password", "mail_code"))
+            value = None if secret else known.standard(item)
+            if value is None and not secret:
                 value = known.recalled(item)
-            if value is None and (entry := known_here.get((words(str(item.get("label") or "")), item["kind"]))) is not None:
-                value = _value(entry)
+            if value is None and entry is not None:
+                if entry.source == "password" or (item.get("secret") and entry.source != "mail_code"):
+                    value = secrets.password if secrets and secrets.password else None
+                elif entry.source == "mail_code":
+                    value = (await secrets.code()) if secrets and secrets.code else None
+                    if not value:
+                        done.stopped = "no code came by mail"
+                        break
+                else:
+                    value = _value(entry)
             if value is None:
                 continue
             filled, _ = await _fill_one(session, item, value, cv_file, typed_limit)
             if filled:
-                done.done.append((str(item.get("label") or item["key"]), filled))
+                done.done.append((str(item.get("label") or item["key"]), "(the account password)" if secret and entry and entry.source != "mail_code" else filled))
+        if done.stopped:
+            break
         if page.go is None:
             break
         if not (onward := await find(session, page.go)):
@@ -397,3 +452,13 @@ async def replay(session: Any, script: Script, known: Known, cv_file: Path, type
     if not done.stopped and done.pages == len(script.pages):
         done.submit = await find(session, script.submit)
     return done
+
+
+async def went_in(session: Any, script: Script) -> bool:
+    """Whether the way in replayed is behind the browser: the page shows no password field and is not the way in's last page."""
+    await asyncio.sleep(PAGE_SETTLE_S)
+    fields = await _fields_now(session)
+    if any(item.get("secret") for item in fields):
+        return False
+    last = set(script.pages[-1].labels) if script.pages else set()
+    return not last or _alike(set(_labels(fields)), last) < SAME_FORM

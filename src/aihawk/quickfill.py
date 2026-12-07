@@ -128,6 +128,8 @@ FORM_FIELDS = (
       fields.push({ ...base, kind: 'choice', options: [], now: el.value || (/^select/i.test(picked) ? '' : picked) });
       continue;
     }
+    // A password is never read out: whether it holds one, and that it is secret (the account password fills it, replay.py).
+    if (type === 'password') { fields.push({ ...base, kind: 'text', secret: true, now: el.value ? '(set)' : '' }); continue; }
     fields.push({ ...base, kind: el.tagName === 'TEXTAREA' ? 'textarea' : 'text', now: el.value || '' });
   }
   return fields.slice(0, """

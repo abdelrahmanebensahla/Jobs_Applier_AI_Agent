@@ -43,7 +43,7 @@ from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
 from aihawk.quickfill import QUICK_VENDORS, STRICT, SURE_VENDORS, Filled, quick_fill, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
-from aihawk.replay import ACTIONS, BOOK, Book, Recorder, choose, fields_now, learned_from, replay
+from aihawk.replay import ACTIONS, BOOK, CREATE, SIGN_IN, Book, Recorder, Secrets, choose, fields_now, learned_from, replay, went_in
 from aihawk.signin import Account, CodeReader, MailboxSignedOut, SignIn, is_workday, workday
 from aihawk.store import Proof, safe_name
 from aihawk.telemetry import vendor_of
@@ -1307,13 +1307,18 @@ async def run_on_page(
         way_in = await _way_in(session, vendor, sign_in, traced)
         if way_in.reason:
             return Outcome("blocked", way_in.summary, made_account=way_in.made_account, reason=way_in.reason, steps=way_in.steps)
-        if way_in.reached:
-            brief += SIGNED_IN
         learning = None
         if quick is None and (book := BOOK.get()) is not None:
             # A site with no fill script: what is done on its form is noted, to fill the next one there with no model (replay.py).
             session = Recorder(session)
             learning = _Learning(vendor if vendor != "other" else site_of(job.apply_url), cv_file, job.id, book, session)
+            if not way_in.reached and sign_in is not None and sign_in.email and sign_in.password:
+                # The way in the agent went through before on this site, replayed with no model.
+                way_in = await _replayed_way_in(traced, learning, known, sign_in, vendor, site_of(job.apply_url), traced)
+                if way_in.reason:
+                    return Outcome("blocked", way_in.summary, reason=way_in.reason, steps=way_in.steps)
+        if way_in.reached:
+            brief += SIGNED_IN
         outcome = await _run_on_page(
             session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit, gate, quick, known, learning,
         )
@@ -1350,9 +1355,12 @@ async def _keep(session: Browser, known: Known, learning: _Learning | None, subm
     try:
         if known.memory is not None and known.job_id and (kept := learned_from(await fields_now(session, extra), known)):
             known.memory.learn(known.job_id, kept)
-        if learning is not None and (script := await learning.recorder.script(learning.site, known, learning.cv_file, submit_selector)):
-            learning.book.keep_script(learning.job_id, script)
-            traced.note(f"== script noted for {learning.site}: {len(script.pages)} page(s), {sum(len(page.entries) for page in script.pages)} fields")
+        if learning is not None:
+            way_in, script = await learning.recorder.scripts(learning.site, known, learning.cv_file, submit_selector)
+            for kept in (way_in, script):
+                if kept is not None:
+                    learning.book.keep_script(learning.job_id, kept)
+                    traced.note(f"== {kept.kind} script noted for {learning.site}: {len(kept.pages)} page(s), {sum(len(page.entries) for page in kept.pages)} fields")
     except Exception as error:  # noqa: BLE001
         traced.note(f"== nothing kept from the form: {type(error).__name__}")
 
@@ -1376,6 +1384,43 @@ async def _replayed(session: Browser, learning: _Learning, known: Known, typed_l
     if done.ready:
         return Report("ready", done.summary(), done.submit, steps=1), ""
     return None, done.handover()
+
+
+async def _replayed_way_in(session: Browser, learning: _Learning, known: Known, account: Account, vendor: str, host: str, traced: _Traced) -> SignIn:
+    """The way in to the form (sign in, or make the account) replayed from a script the agent's earlier run left for this site,
+    with no model: the password from the answers, a mailed code read by code. SignIn(False) when no script fits the page or it
+    did not get through, and the agent goes on from where it stopped."""
+    kinds = (SIGN_IN, CREATE) if account.known else (CREATE, SIGN_IN)
+    try:
+        for kind in kinds:
+            script = await choose(session, learning.book.scripts(learning.site, kind))
+            if script is not None:
+                break
+        else:
+            return SignIn(False)
+        tried: set[str] = set()
+
+        async def code() -> str:
+            if account.read_code is None:
+                return ""
+            found = await account.read_code(vendor, tried, host=host)
+            tried.add(found)
+            return found
+
+        started = time.monotonic()
+        done = await replay(session, script, known, learning.cv_file, secrets=Secrets(account.password, code))
+        went = not done.stopped and done.pages == len(script.pages) and await went_in(session, script)
+    except MailboxSignedOut:
+        return SignIn(False, reason=MAILBOX_SIGNED_OUT, summary=MAIL_NOT_SIGNED_IN)
+    except Exception as error:  # noqa: BLE001  The replay is a shortcut: when it fails, the agent goes on as before.
+        traced.note(f"== way-in replay failed, the agent goes on: {type(error).__name__}")
+        return SignIn(False)
+    learning.book.way_in_went(script.id, went)
+    traced.note(
+        f"== way in replayed ({script.kind}, sent {script.successes} times): {done.pages} page(s), {time.monotonic() - started:.1f}s, "
+        f"{'on the form' if went else 'left for the agent'}{f', stopped: {done.stopped}' if done.stopped else ''}"
+    )
+    return SignIn(went, made_account=went and script.kind == CREATE, steps=done.pages)
 
 
 async def _way_in(session: Browser, vendor: str, account: Account | None, traced: _Traced) -> SignIn:

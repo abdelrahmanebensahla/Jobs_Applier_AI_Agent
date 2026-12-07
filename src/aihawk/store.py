@@ -146,7 +146,8 @@ CREATE TABLE IF NOT EXISTS learned_scripts (
     demoted INTEGER NOT NULL DEFAULT 0,
     job_id TEXT NOT NULL,
     kept INTEGER NOT NULL DEFAULT 0,
-    updated TEXT NOT NULL
+    updated TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'form'
 )
 """
 # A replayed script set aside after this many failures in a row.
@@ -329,6 +330,10 @@ class Store:
         self._db.execute("DELETE FROM learned_answers WHERE kept = 0")
         self._db.execute("DELETE FROM learned_scripts WHERE kept = 0")
         self._db.execute("CREATE INDEX IF NOT EXISTS resume_variants_job ON resume_variants (job_id)")
+        # A store from before the way in was learned: every script it holds is a form's.
+        if "kind" not in {row[1] for row in self._db.execute("PRAGMA table_info(learned_scripts)")}:
+            self._db.execute("ALTER TABLE learned_scripts ADD COLUMN kind TEXT NOT NULL DEFAULT 'form'")
+            self._db.commit()
         # A store from before the cost was kept gets the column; the rows keep their nulls.
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
         if "cost" not in columns:
@@ -618,22 +623,49 @@ class Store:
         return cursor.rowcount
 
     # How forms were filled on sites with no fill script, to fill them again with no model (replay.py).
-    def scripts(self, site: str) -> list[Script]:
-        """The site's kept scripts that are not set aside, the most sent with first."""
+    def scripts(self, site: str, kind: str = "form") -> list[Script]:
+        """The site's kept scripts of a kind (a form's, or a way in's: replay.SIGN_IN, replay.CREATE) that are not set aside, the
+        most sent with first."""
         rows = self._db.execute(
-            "SELECT id, body, successes, failures FROM learned_scripts WHERE site = ? AND kept = 1 AND demoted = 0 ORDER BY successes DESC, id DESC",
-            (site,),
+            "SELECT id, body, successes, failures FROM learned_scripts WHERE site = ? AND kind = ? AND kept = 1 AND demoted = 0"
+            " ORDER BY successes DESC, id DESC",
+            (site, kind),
         ).fetchall()
-        return [script for row in rows if (script := Script.from_json(site, row["body"], row["id"], row["successes"], row["failures"]))]
+        return [script for row in rows if (script := Script.from_json(site, row["body"], row["id"], row["successes"], row["failures"], kind))]
 
     def keep_script(self, job_id: str, script: Script) -> None:
-        """A form's script, pending until its application ends; the latest one, when the form was made ready again."""
-        self._db.execute("DELETE FROM learned_scripts WHERE job_id = ? AND kept = 0", (job_id,))
+        """A form's script, or its way in's, pending until its application ends; the latest one, when the form was made ready again."""
+        self._db.execute("DELETE FROM learned_scripts WHERE job_id = ? AND kept = 0 AND kind = ?", (job_id, script.kind))
         self._db.execute(
-            "INSERT INTO learned_scripts (site, shape, body, job_id, kept, updated) VALUES (?, ?, ?, ?, 0, ?)",
-            (script.site, script.shape, script.to_json(), job_id, _now()),
+            "INSERT INTO learned_scripts (site, shape, body, job_id, kept, updated, kind) VALUES (?, ?, ?, ?, 0, ?, ?)",
+            (script.site, script.shape, script.to_json(), job_id, _now(), script.kind),
         )
         self._db.commit()
+
+    def way_in_went(self, script_id: int, went: bool) -> None:
+        """How a way-in script replayed went: through to the form, or not (set aside at DEMOTED_AT failures in a row)."""
+        if went:
+            self._db.execute("UPDATE learned_scripts SET successes = successes + 1, failures = 0, updated = ? WHERE id = ?", (_now(), script_id))
+        else:
+            self._db.execute(
+                "UPDATE learned_scripts SET failures = failures + 1, demoted = (failures + 1 >= ?), updated = ? WHERE id = ?", (DEMOTED_AT, _now(), script_id)
+            )
+        self._db.commit()
+
+    def _settle_way_in(self, job_id: str) -> None:
+        """A way in the agent went through on this form, kept: it is noted only once the form was filled, so it worked. It takes
+        the place of the site's script of the same kind and first page."""
+        for pending in self._db.execute("SELECT id, site, shape, body, kind FROM learned_scripts WHERE job_id = ? AND kept = 0 AND kind != 'form'", (job_id,)).fetchall():
+            same = self._db.execute(
+                "SELECT id FROM learned_scripts WHERE site = ? AND kind = ? AND shape = ? AND kept = 1 ORDER BY id DESC", (pending["site"], pending["kind"], pending["shape"])
+            ).fetchone()
+            if same is not None:
+                self._db.execute(
+                    "UPDATE learned_scripts SET body = ?, successes = successes + 1, failures = 0, demoted = 0, updated = ? WHERE id = ?", (pending["body"], _now(), same["id"])
+                )
+                self._db.execute("DELETE FROM learned_scripts WHERE id = ?", (pending["id"],))
+            else:
+                self._db.execute("UPDATE learned_scripts SET kept = 1, successes = 1, updated = ? WHERE id = ?", (_now(), pending["id"]))
 
     def used_script(self, job_id: str, script_id: int) -> None:
         """That the form of `job_id` was replayed from the script `script_id`."""
@@ -645,13 +677,14 @@ class Store:
         failures. Not sent: the pending one is dropped, and when the form itself went wrong (`form_fault`) the replayed one
         counts a failure, set aside at DEMOTED_AT in a row. What happened, in a word: kept, improved, demoted or nothing."""
         used = self._replayed.pop(job_id, None)
-        pending = self._db.execute("SELECT id, site, shape, body FROM learned_scripts WHERE job_id = ? AND kept = 0", (job_id,)).fetchone()
+        self._settle_way_in(job_id)
+        pending = self._db.execute("SELECT id, site, shape, body FROM learned_scripts WHERE job_id = ? AND kept = 0 AND kind = 'form'", (job_id,)).fetchone()
         what = ""
         if sent:
             if pending is not None:
                 same = used
                 if same is None and (row := self._db.execute(
-                    "SELECT id FROM learned_scripts WHERE site = ? AND shape = ? AND kept = 1 ORDER BY id DESC", (pending["site"], pending["shape"])
+                    "SELECT id FROM learned_scripts WHERE site = ? AND shape = ? AND kind = 'form' AND kept = 1 ORDER BY id DESC", (pending["site"], pending["shape"])
                 ).fetchone()):
                     same = row["id"]
                 if same is not None:
