@@ -5,6 +5,11 @@ by turn. When such a form is sent, what was done on it is kept as a script for t
 their labels with where each answer came from, the control that went on to the next page by its words, and the send
 control by its words. Never a page position or an employer's own selector, which change from one employer to the next.
 
+A script is found by its site first: the vendor's name for a vendor's site, the host for a company's own. A site with none
+borrows one: from another site of the same family (the vendor whose code the page loads, so a company's own careers site that
+runs on Phenom or iCIMS borrows from the others that do), else from any site whose first page has the same layout, by most of
+its labels (LAYOUT_MATCH, LAYOUT_LABELS at least). A borrowed script that fills the form is learned for this site too.
+
 On the next form there, the script whose first page looks most like the page shown is replayed first: each field the page
 shows under a label the script knows is filled as it was, each page is left by the control with the same words, and the
 form goes to the agent only for what the script did not cover, named. A form the replay filled to the end, with nothing
@@ -45,6 +50,10 @@ from aihawk.quickfill import CSS_PATH, FORM_FIELDS, _fill_one, _json, _settled, 
 
 # How alike the first page must be to a script's first page, by the labels the two share, for the script to be replayed.
 SAME_FORM = 0.6
+# How alike a first page must be to another site's script's first page, with no family in common, to borrow it; and the
+# fewest labels the two must share, so that a two-field page is never taken for another site's.
+LAYOUT_MATCH = 0.8
+LAYOUT_LABELS = 4
 # How long a page is given to draw the next one after the replay clicks its way on.
 PAGE_SETTLE_S = 1.5
 # A text longer than this is not kept as an answer to replay.
@@ -145,6 +154,8 @@ class Script:
     failures: int = 0
     # "form", or for the pages before it, SIGN_IN or CREATE.
     kind: str = "form"
+    # The vendor whose code runs the site (family_of), "" when none is known.
+    family: str = ""
 
     @property
     def shape(self) -> str:
@@ -155,7 +166,9 @@ class Script:
         return json.dumps({"pages": [asdict(page) for page in self.pages], "submit": asdict(self.submit)}, ensure_ascii=False)
 
     @classmethod
-    def from_json(cls, site: str, text: str, id: int = 0, successes: int = 0, failures: int = 0, kind: str = "form") -> Script | None:
+    def from_json(
+        cls, site: str, text: str, id: int = 0, successes: int = 0, failures: int = 0, kind: str = "form", family: str = ""
+    ) -> Script | None:
         try:
             body = json.loads(text)
             pages = tuple(
@@ -166,7 +179,7 @@ class Script:
                 )
                 for page in body["pages"]
             )
-            return cls(site, pages, Control(**body["submit"]), id, successes, failures, kind)
+            return cls(site, pages, Control(**body["submit"]), id, successes, failures, kind, family)
         except (ValueError, KeyError, TypeError):
             return None
 
@@ -178,9 +191,11 @@ class Book(Protocol):
 
     def keep_script(self, job_id: str, script: Script) -> None: ...
 
-    def used_script(self, job_id: str, script_id: int) -> None: ...
+    def used_script(self, job_id: str, script_id: int, borrowed: bool = False) -> None: ...
 
     def way_in_went(self, script_id: int, went: bool) -> None: ...
+
+    def scripts_like(self, kind: str = "form", family: str = "") -> list[Script]: ...
 
 
 # The scripts of the application running in this task, set by the session; None where nothing is kept (tests, a trial).
@@ -309,7 +324,9 @@ class Recorder:
         """The form as it stands now, ready to send, as a script; None when its send control has no words to find it by."""
         return (await self.scripts(site, known, cv_file, submit_selector))[1]
 
-    async def scripts(self, site: str, known: Known, cv_file: Path, submit_selector: str) -> tuple[Script | None, Script | None]:
+    async def scripts(
+        self, site: str, known: Known, cv_file: Path, submit_selector: str, family: str = ""
+    ) -> tuple[Script | None, Script | None]:
         """The way in, when the agent went through one (see way_in_split), and the form from where it starts, as scripts."""
         await self._settle()
         submit = await _describe(self.session, submit_selector)
@@ -322,8 +339,8 @@ class Recorder:
         way_in = None
         if cut and (last := pages[cut - 1].go) is not None:
             kind = CREATE if any(sum(entry.source == "password" for entry in page.entries) >= 2 for page in pages[:cut]) else SIGN_IN
-            way_in = Script(site, tuple(pages[:cut]), last, kind=kind)
-        form = Script(site, tuple(pages[cut:]), submit) if submit is not None else None
+            way_in = Script(site, tuple(pages[:cut]), last, kind=kind, family=family)
+        form = Script(site, tuple(pages[cut:]), submit, family=family) if submit is not None else None
         return way_in, form
 
 
@@ -348,9 +365,10 @@ def _alike(one: set[str], other: set[str]) -> float:
     return len(one & other) / len(one | other)
 
 
-async def choose(session: Any, scripts: list[Script]) -> Script | None:
-    """The script whose first page is most like the page shown, when it is alike enough (SAME_FORM); a page with no fields
-    (a posting with its Apply button) matches a script that starts on such a page when that script's control is shown."""
+async def choose(session: Any, scripts: list[Script], same: float = SAME_FORM, least: int = 0) -> Script | None:
+    """The script whose first page is most like the page shown, when it is alike enough (`same`) and shares `least` labels
+    with it; a page with no fields (a posting with its Apply button) matches a script that starts on such a page when that
+    script's control is shown."""
     if not scripts:
         return None
     shown = set(_labels(await _fields_now(session)))
@@ -358,12 +376,59 @@ async def choose(session: Any, scripts: list[Script]) -> Script | None:
     for script in scripts:
         if not script.pages:
             continue
+        if least and len(shown & set(script.pages[0].labels)) < least:
+            continue
         alike = _alike(shown, set(script.pages[0].labels))
         if not shown and not script.pages[0].labels and not (script.pages[0].go and await find(session, script.pages[0].go)):
             alike = 0.0
         if alike > score:
             best, score = script, alike
-    return best if score >= SAME_FORM else None
+    return best if score >= same else None
+
+
+async def find_script(session: Any, book: Book, site: str, family: str = "", kind: str = "form") -> tuple[Script | None, bool]:
+    """The script to replay on the page shown, and whether it is borrowed from another site: the site's own first, then one
+    of its family's, then one of any site whose first page has the same layout (see the module)."""
+    if (own := await choose(session, book.scripts(site, kind))) is not None:
+        return own, False
+    if family and (kin := await choose(session, [script for script in book.scripts_like(kind, family) if script.site != site])) is not None:
+        return kin, True
+    others = [script for script in book.scripts_like(kind) if script.site != site]
+    return await choose(session, others, LAYOUT_MATCH, LAYOUT_LABELS), True
+
+
+# The hosts a page loads its code and frames from, and the marks a vendor leaves in it: what tells a vendor's app on a
+# company's own address. Read once per form; the hosts go no further than family_of.
+FAMILY = r"""(() => {
+  const urls = new Set();
+  try { for (const entry of performance.getEntriesByType('resource')) urls.add(entry.name); } catch (error) {}
+  for (const el of document.querySelectorAll('script[src], iframe[src], link[href], form[action]')) urls.add(el.src || el.href || el.action);
+  const hosts = {};
+  for (const url of urls) { try { const host = new URL(url, location.href).hostname; hosts[host] = (hosts[host] || 0) + 1; } catch (error) {} }
+  const meta = document.querySelector('meta[name=generator]');
+  return {hosts, generator: meta ? meta.content : '', workday: !!document.querySelector('[data-automation-id]')};
+})()"""
+
+
+async def family_of(session: Any) -> str:
+    """The vendor whose app the page is (telemetry.vendor_of on the hosts its code comes from, or the vendor its markup names);
+    "" when none is."""
+    from aihawk.telemetry import KNOWN_SITES, vendor_of
+
+    found = await _json(session, FAMILY)
+    if not isinstance(found, dict):
+        return ""
+    if found.get("workday"):
+        return "workday"
+    counts: dict[str, int] = {}
+    for host, many in (found.get("hosts") or {}).items():
+        if (vendor := vendor_of(str(host))) != "other":
+            counts[vendor] = counts.get(vendor, 0) + int(many or 1)
+    generator = str(found.get("generator") or "").lower()
+    for _, vendor in KNOWN_SITES:
+        if vendor in generator:
+            counts[vendor] = counts.get(vendor, 0) + 100
+    return max(counts, key=lambda vendor: counts[vendor]) if counts else ""
 
 
 @dataclass

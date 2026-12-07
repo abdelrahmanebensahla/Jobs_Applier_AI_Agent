@@ -147,7 +147,8 @@ CREATE TABLE IF NOT EXISTS learned_scripts (
     job_id TEXT NOT NULL,
     kept INTEGER NOT NULL DEFAULT 0,
     updated TEXT NOT NULL,
-    kind TEXT NOT NULL DEFAULT 'form'
+    kind TEXT NOT NULL DEFAULT 'form',
+    family TEXT NOT NULL DEFAULT ''
 )
 """
 # A replayed script set aside after this many failures in a row.
@@ -326,13 +327,21 @@ class Store:
         self._db.execute(SCRIPTS_SCHEMA)
         # The script replayed on each application running now, by its job: settled with its outcome (settle_scripts).
         self._replayed: dict[str, int] = {}
+        # The applications whose replayed script is another site's: what they learn is kept for their own site beside it.
+        self._borrowed: set[str] = set()
         # Answers left pending by an application that never ended (the app was closed during it) are not kept.
         self._db.execute("DELETE FROM learned_answers WHERE kept = 0")
         self._db.execute("DELETE FROM learned_scripts WHERE kept = 0")
         self._db.execute("CREATE INDEX IF NOT EXISTS resume_variants_job ON resume_variants (job_id)")
         # A store from before the way in was learned: every script it holds is a form's.
-        if "kind" not in {row[1] for row in self._db.execute("PRAGMA table_info(learned_scripts)")}:
+        script_columns = {row[1] for row in self._db.execute("PRAGMA table_info(learned_scripts)")}
+        if "kind" not in script_columns:
             self._db.execute("ALTER TABLE learned_scripts ADD COLUMN kind TEXT NOT NULL DEFAULT 'form'")
+            self._db.commit()
+        # And from before scripts were borrowed by the vendor a site runs on: a vendor's site is its own family.
+        if "family" not in script_columns:
+            self._db.execute("ALTER TABLE learned_scripts ADD COLUMN family TEXT NOT NULL DEFAULT ''")
+            self._db.execute("UPDATE learned_scripts SET family = site WHERE site NOT LIKE '%.%'")
             self._db.commit()
         # A store from before the cost was kept gets the column; the rows keep their nulls.
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
@@ -627,18 +636,38 @@ class Store:
         """The site's kept scripts of a kind (a form's, or a way in's: replay.SIGN_IN, replay.CREATE) that are not set aside, the
         most sent with first."""
         rows = self._db.execute(
-            "SELECT id, body, successes, failures FROM learned_scripts WHERE site = ? AND kind = ? AND kept = 1 AND demoted = 0"
+            "SELECT id, site, body, successes, failures, kind, family FROM learned_scripts WHERE site = ? AND kind = ? AND kept = 1 AND demoted = 0"
             " ORDER BY successes DESC, id DESC",
             (site, kind),
         ).fetchall()
-        return [script for row in rows if (script := Script.from_json(site, row["body"], row["id"], row["successes"], row["failures"], kind))]
+        return self._scripts(rows)
+
+    @staticmethod
+    def _scripts(rows: list[sqlite3.Row]) -> list[Script]:
+        return [
+            script for row in rows
+            if (script := Script.from_json(row["site"], row["body"], row["id"], row["successes"], row["failures"], row["kind"], row["family"]))
+        ]
+
+    # The most scripts of other sites read to find one with the same layout.
+    LIKE_MOST = 300
+
+    def scripts_like(self, kind: str = "form", family: str = "") -> list[Script]:
+        """Every site's kept scripts of a kind, or only those of one family (the vendor a site runs on), the most sent first:
+        to borrow from when a site has none of its own."""
+        rows = self._db.execute(
+            "SELECT id, site, body, successes, failures, kind, family FROM learned_scripts WHERE kind = ? AND kept = 1 AND demoted = 0"
+            " AND (? = '' OR family = ?) ORDER BY successes DESC, id DESC LIMIT ?",
+            (kind, family, family, self.LIKE_MOST),
+        ).fetchall()
+        return self._scripts(rows)
 
     def keep_script(self, job_id: str, script: Script) -> None:
         """A form's script, or its way in's, pending until its application ends; the latest one, when the form was made ready again."""
         self._db.execute("DELETE FROM learned_scripts WHERE job_id = ? AND kept = 0 AND kind = ?", (job_id, script.kind))
         self._db.execute(
-            "INSERT INTO learned_scripts (site, shape, body, job_id, kept, updated, kind) VALUES (?, ?, ?, ?, 0, ?, ?)",
-            (script.site, script.shape, script.to_json(), job_id, _now(), script.kind),
+            "INSERT INTO learned_scripts (site, shape, body, job_id, kept, updated, kind, family) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+            (script.site, script.shape, script.to_json(), job_id, _now(), script.kind, script.family),
         )
         self._db.commit()
 
@@ -667,9 +696,11 @@ class Store:
             else:
                 self._db.execute("UPDATE learned_scripts SET kept = 1, successes = 1, updated = ? WHERE id = ?", (_now(), pending["id"]))
 
-    def used_script(self, job_id: str, script_id: int) -> None:
-        """That the form of `job_id` was replayed from the script `script_id`."""
+    def used_script(self, job_id: str, script_id: int, borrowed: bool = False) -> None:
+        """That the form of `job_id` was replayed from the script `script_id`, `borrowed` from another site."""
         self._replayed[job_id] = script_id
+        if borrowed:
+            self._borrowed.add(job_id)
 
     def settle_scripts(self, job_id: str, sent: bool, form_fault: bool = False) -> str:
         """A form's pending script and the one replayed on it, settled with how its application ended. Sent: the pending
@@ -677,10 +708,16 @@ class Store:
         failures. Not sent: the pending one is dropped, and when the form itself went wrong (`form_fault`) the replayed one
         counts a failure, set aside at DEMOTED_AT in a row. What happened, in a word: kept, improved, demoted or nothing."""
         used = self._replayed.pop(job_id, None)
+        borrowed = job_id in self._borrowed
+        self._borrowed.discard(job_id)
         self._settle_way_in(job_id)
         pending = self._db.execute("SELECT id, site, shape, body FROM learned_scripts WHERE job_id = ? AND kept = 0 AND kind = 'form'", (job_id,)).fetchone()
         what = ""
         if sent:
+            if pending is not None and borrowed and used is not None:
+                # The other site's script did its part: counted a success there, and this site keeps its own.
+                self._db.execute("UPDATE learned_scripts SET successes = successes + 1, failures = 0, updated = ? WHERE id = ?", (_now(), used))
+                used = None
             if pending is not None:
                 same = used
                 if same is None and (row := self._db.execute(

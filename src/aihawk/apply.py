@@ -43,7 +43,7 @@ from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
 from aihawk.quickfill import QUICK_VENDORS, STRICT, SURE_VENDORS, Filled, quick_fill, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
-from aihawk.replay import ACTIONS, BOOK, CREATE, SIGN_IN, Book, Recorder, Secrets, choose, fields_now, learned_from, replay, went_in
+from aihawk.replay import ACTIONS, BOOK, CREATE, SIGN_IN, Book, Recorder, Secrets, family_of, fields_now, find_script, learned_from, replay, went_in
 from aihawk.signin import Account, CodeReader, MailboxSignedOut, SignIn, is_workday, workday
 from aihawk.store import Proof, safe_name
 from aihawk.telemetry import vendor_of
@@ -1311,7 +1311,8 @@ async def run_on_page(
         if quick is None and (book := BOOK.get()) is not None:
             # A site with no fill script: what is done on its form is noted, to fill the next one there with no model (replay.py).
             session = Recorder(session)
-            learning = _Learning(vendor if vendor != "other" else site_of(job.apply_url), cv_file, job.id, book, session)
+            family = vendor if vendor != "other" else await _family(traced)
+            learning = _Learning(vendor if vendor != "other" else site_of(job.apply_url), cv_file, job.id, book, session, family)
             if not way_in.reached and sign_in is not None and sign_in.email and sign_in.password:
                 # The way in the agent went through before on this site, replayed with no model.
                 way_in = await _replayed_way_in(traced, learning, known, sign_in, vendor, site_of(job.apply_url), traced)
@@ -1346,6 +1347,16 @@ class _Learning:
     job_id: str
     book: Book
     recorder: Recorder
+    # The vendor the site runs on (replay.family_of): its other sites' scripts are borrowed when this one has none.
+    family: str = ""
+
+
+async def _family(session: Browser) -> str:
+    """The vendor a company's own site runs on, or "" (replay.family_of); a page that cannot say is no vendor's."""
+    try:
+        return await family_of(session)
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 async def _keep(session: Browser, known: Known, learning: _Learning | None, submit_selector: str, extra: str, traced: _Traced) -> None:
@@ -1356,7 +1367,7 @@ async def _keep(session: Browser, known: Known, learning: _Learning | None, subm
         if known.memory is not None and known.job_id and (kept := learned_from(await fields_now(session, extra), known)):
             known.memory.learn(known.job_id, kept)
         if learning is not None:
-            way_in, script = await learning.recorder.scripts(learning.site, known, learning.cv_file, submit_selector)
+            way_in, script = await learning.recorder.scripts(learning.site, known, learning.cv_file, submit_selector, learning.family)
             for kept in (way_in, script):
                 if kept is not None:
                     learning.book.keep_script(learning.job_id, kept)
@@ -1369,16 +1380,16 @@ async def _replayed(session: Browser, learning: _Learning, known: Known, typed_l
     """The form filled from a script kept for its site (replay.py), before any model: a Report when it needs no agent, else
     None and what the agent is told the replay did ("" when no script fits the page, or the replay failed)."""
     try:
-        script = await choose(session, learning.book.scripts(learning.site))
+        script, borrowed = await find_script(session, learning.book, learning.site, learning.family)
         if script is None:
             return None, ""
-        learning.book.used_script(learning.job_id, script.id)
+        learning.book.used_script(learning.job_id, script.id, borrowed)
         done = await replay(session, script, known, learning.cv_file, typed_limit)
     except Exception as error:  # noqa: BLE001  The replay is a shortcut: when it fails, the agent fills the form as before.
         traced.note(f"== replay failed, the agent fills the form: {type(error).__name__}")
         return None, ""
     traced.note(
-        f"== replay of the script kept for {learning.site} (sent {script.successes} times): {len(done.done)} fields over {done.pages} page(s), "
+        f"== replay of the script kept for {script.site}{' (borrowed)' if borrowed else ''} (sent {script.successes} times): {len(done.done)} fields over {done.pages} page(s), "
         f"{len(done.left)} required left{f', stopped: {done.stopped}' if done.stopped else ''}{', ready to send' if done.ready else ''}"
     )
     if done.ready:
@@ -1393,7 +1404,7 @@ async def _replayed_way_in(session: Browser, learning: _Learning, known: Known, 
     kinds = (SIGN_IN, CREATE) if account.known else (CREATE, SIGN_IN)
     try:
         for kind in kinds:
-            script = await choose(session, learning.book.scripts(learning.site, kind))
+            script, _ = await find_script(session, learning.book, learning.site, learning.family, kind)
             if script is not None:
                 break
         else:
