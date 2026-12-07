@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from aihawk.llm import STAGES, money
-from aihawk.store import Store, Usage
+from aihawk.store import Cost, Store, Usage
 
 APPLICATIONS_SHOWN = 15
 
@@ -47,5 +47,30 @@ def report(store: Store) -> str:
             out.append(f"{title}:")
             out += [f"  {name}: {line(use)}" for name, use in jobs]
             out.append("")
+    out += costs(store)
     out.append("Cached tokens are read from the provider's cache, at its lower price. Prices are LiteLLM's.")
     return "\n".join(out)
+
+
+def _each(cost: Cost) -> str:
+    return f"{cost.applications} application(s), {cost.sent} sent, {cost.tokens_in:,} in and {cost.tokens_out:,} out each, {money(cost.cost)} each"
+
+
+def costs(store: Store) -> list[str]:
+    """What an application took on average, by run (one start of AIHawk) and by site, its first run beside its latest: a site
+    whose forms are learned (a fill script, a way in) costs less run after run."""
+    runs = store.costs_by_run()
+    if not runs:
+        return []
+    out = ["Applications by run, the latest first:"]
+    out += [f"  {cost.name}: {_each(cost)}" for cost in runs]
+    out.append("")
+    out.append("Applications by site, the first run there and the latest:")
+    for first, last in store.costs_by_site():
+        if first.first == last.first:
+            out.append(f"  {first.name}: {_each(first)}")
+            continue
+        change = f", {round(100 * (last.tokens_in - first.tokens_in) / first.tokens_in):+d}% tokens" if first.tokens_in else ""
+        out.append(f"  {first.name}: first {first.tokens_in:,} in each ({first.applications}), latest {last.tokens_in:,} in each ({last.applications}){change}")
+    out.append("")
+    return out

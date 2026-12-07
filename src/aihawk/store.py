@@ -91,6 +91,27 @@ CREATE TABLE IF NOT EXISTS usage (
 )
 """
 
+# What each application that opened a browser took of the model, one row per application: the run it was in (one start of the
+# app), its site (the form's host) and vendor, how it ended, its model turns, and its tokens and cost. To see what a site
+# costs fall as its forms are learned (aihawk --usage).
+APPLICATION_COSTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS application_costs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    run TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    site TEXT NOT NULL,
+    vendor TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    steps INTEGER NOT NULL,
+    tokens_in INTEGER NOT NULL,
+    cached INTEGER NOT NULL,
+    tokens_out INTEGER NOT NULL,
+    cost REAL NOT NULL
+)
+"""
+
 # Each resume tailored for a job, newest last: the resume's parts, the fit it scored (null when its score got no answer), how many
 # drafts it took, what the check refused, whether the base stood, and its PDF.
 VARIANTS_SCHEMA = """
@@ -297,6 +318,20 @@ def write_applied(path: Path, sent: list[Sent]) -> None:
 
 
 @dataclass(frozen=True)
+class Cost:
+    """What a group of applications took of the model: how many, how many sent, and the tokens and cost of each on average."""
+
+    name: str
+    applications: int
+    sent: int
+    tokens_in: int
+    tokens_out: int
+    cost: float
+    # By run: when its first application started. By site: the run these are of.
+    first: str = ""
+
+
+@dataclass(frozen=True)
 class Usage:
     """Model calls added up: how many, the tokens in (of them cached), the tokens out, the cost of the priced ones in dollars,
     and how many had no price."""
@@ -322,6 +357,7 @@ class Store:
         self._db.execute(FIT_SCHEMA)
         self._db.execute(VARIANTS_SCHEMA)
         self._db.execute(USAGE_SCHEMA)
+        self._db.execute(APPLICATION_COSTS_SCHEMA)
         self._db.execute(OUTREACH_SCHEMA)
         self._db.execute(LEARNED_SCHEMA)
         self._db.execute(SCRIPTS_SCHEMA)
@@ -417,6 +453,42 @@ class Store:
             "INSERT INTO usage (at, stage, job_id, model, tokens_in, cached, tokens_out, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (_now(), *used)
         )
         self._db.commit()
+
+    def add_application_cost(
+        self, run: str, job_id: str, site: str, vendor: str, status: str, reason: str, steps: int, tokens: tuple[int, int, int], cost: float
+    ) -> None:
+        """What one application took of the model: `tokens` in, of them cached, and out."""
+        self._db.execute(
+            "INSERT INTO application_costs (at, run, job_id, site, vendor, status, reason, steps, tokens_in, cached, tokens_out, cost)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (_now(), run, job_id, site, vendor, status, reason or "", steps, *tokens, cost),
+        )
+        self._db.commit()
+
+    def costs_by_run(self, limit: int = 10) -> list[Cost]:
+        """Each run's applications on average, the latest run first."""
+        rows = self._db.execute(
+            "SELECT run, COUNT(*), SUM(status IN ('submitted', 'unconfirmed')), AVG(tokens_in), AVG(tokens_out), AVG(cost), MIN(at)"
+            " FROM application_costs GROUP BY run ORDER BY MIN(id) DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [Cost(row[0], row[1], row[2] or 0, round(row[3] or 0), round(row[4] or 0), row[5] or 0.0, row[6]) for row in rows]
+
+    def costs_by_site(self, limit: int = 15) -> list[tuple[Cost, Cost]]:
+        """Each site's applications on average in the first run it was in and in the latest, the busiest sites first."""
+        sites = [row[0] for row in self._db.execute(
+            "SELECT site FROM application_costs GROUP BY site ORDER BY COUNT(*) DESC, MAX(id) DESC LIMIT ?", (limit,)
+        ).fetchall()]
+        out = []
+        for site in sites:
+            runs = self._db.execute(
+                "SELECT run, COUNT(*), SUM(status IN ('submitted', 'unconfirmed')), AVG(tokens_in), AVG(tokens_out), AVG(cost), MIN(at)"
+                " FROM application_costs WHERE site = ? GROUP BY run ORDER BY MIN(id)",
+                (site,),
+            ).fetchall()
+            first, last = runs[0], runs[-1]
+            out.append(tuple(Cost(site, row[1], row[2] or 0, round(row[3] or 0), round(row[4] or 0), row[5] or 0.0, row[0]) for row in (first, last)))
+        return out  # type: ignore[return-value]
 
     def usage(self, since: str = "") -> list[Usage]:
         """The ledger added up by stage, the calls at or after `since` (an ISO time; "" for all of them)."""

@@ -11,6 +11,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 from aihawk import errors
@@ -64,6 +65,8 @@ class Session:
         self.store = Store(self.config.store_file)
         # Every model call of this session goes to the store's ledger: `u` and `aihawk --usage` show it.
         SPEND.sink = self.store.add_usage
+        # This start of the app, as the ledger of applications names it: one run.
+        self.run = datetime.now().astimezone().isoformat(timespec="minutes")
         self.telemetry = Telemetry(self.config.data_dir)
         import_answers_file(self.config, self.store)
         ensure_account_password(self.store)
@@ -557,10 +560,14 @@ class Session:
         return outcome
 
     async def _record(self, item: Stored, host: str, outcome: Outcome, mark: Mark) -> dict[str, tuple[int, int]]:
-        """What came of the application, kept with the job: its account, status, proof and cost. The tokens each model used."""
+        """What came of the application, kept with the job: its account, status, proof and cost. The tokens each model used,
+        kept too by site and run (aihawk --usage), to see a site's forms cost less as they are learned."""
         self._keep(item, host, outcome)
         cost, used = SPEND.since(mark)
         self.store.set_cost(item.job.id, cost)
+        with suppress(Exception):  # A ledger that cannot be written never stops the work it counts.
+            tokens = (sum(taken for taken, _ in used.values()), mark.cached, sum(given for _, given in used.values()))
+            self.store.add_application_cost(self.run, item.job.id, host, vendor_of(host), outcome.status, outcome.reason, outcome.steps, tokens, cost)
         return used
 
     def _keep(self, item: Stored, host: str, outcome: Outcome) -> None:

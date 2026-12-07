@@ -83,11 +83,14 @@ class Mark:
     def __init__(self) -> None:
         self.cost = 0.0
         self.tokens: dict[str, tuple[int, int]] = {}
+        # Of the tokens in, how many were read from the provider's cache, every model together.
+        self.cached = 0
 
-    def add(self, model: str, prompt: int, completion: int, cost: float | None) -> None:
+    def add(self, model: str, prompt: int, completion: int, cost: float | None, cached: int = 0) -> None:
         taken, given = self.tokens.get(model, (0, 0))
         self.tokens[model] = (taken + prompt, given + completion)
         self.cost += cost or 0.0
+        self.cached += cached
 
 
 # The marks open in this task, each counting every call made in it.
@@ -155,7 +158,7 @@ class Spend:
         cached = int(getattr(details, "cached_tokens", 0) or 0)
         cost = self.price(model, prompt, completion, cached)
         for mark in MARKS.get():
-            mark.add(model, prompt, completion, cost)
+            mark.add(model, prompt, completion, cost, cached)
         if self.sink is not None:
             stage, job_id = STAGE.get()
             with suppress(Exception):  # A ledger that cannot be written never stops the work it counts.

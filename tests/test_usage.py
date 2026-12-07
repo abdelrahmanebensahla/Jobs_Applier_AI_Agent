@@ -82,3 +82,19 @@ def test_aihawk_usage_prints_the_report(tmp_path: Path, monkeypatch: pytest.Monk
     result = CliRunner().invoke(cli.main, ["--usage"])
     assert result.exit_code == 0
     assert "Scoring jobs: 1,000 in (0 cached), 100 out, 2 cents, 1 calls" in result.output
+
+
+def test_what_each_application_took_is_shown_by_run_and_by_site_first_run_beside_the_latest(tmp_path: Path) -> None:
+    store = Store(tmp_path / "jobs.db")
+    # The first run: the agent fills every Oracle form. The next: a learned script fills them, with almost no model.
+    store.add_application_cost("2026-12-07T10:00+01:00", "j1", "acme.fa.oraclecloud.com", "oracle", "submitted", "", 30, (200_000, 150_000, 4_000), 0.02)
+    store.add_application_cost("2026-12-07T10:00+01:00", "j2", "acme.fa.oraclecloud.com", "oracle", "blocked", "stuck", 40, (100_000, 80_000, 2_000), 0.01)
+    store.add_application_cost("2026-12-08T09:00+01:00", "j3", "acme.fa.oraclecloud.com", "oracle", "submitted", "", 1, (3_000, 0, 200), 0.001)
+    store.add_application_cost("2026-12-08T09:00+01:00", "j4", "boards.greenhouse.io", "greenhouse", "submitted", "", 1, (1_000, 0, 100), 0.0005)
+    store.add_usage(("application", "j3", PRICED, 3_000, 0, 200, 0.001))
+    text = report(store)
+    assert "Applications by run, the latest first:\n  2026-12-08T09:00+01:00: 2 application(s), 2 sent, 2,000 in and 150 out each" in text
+    assert "  2026-12-07T10:00+01:00: 2 application(s), 1 sent, 150,000 in and 3,000 out each" in text
+    assert "  acme.fa.oraclecloud.com: first 150,000 in each (2), latest 3,000 in each (1), -98% tokens" in text
+    assert "  boards.greenhouse.io: 1 application(s), 1 sent, 1,000 in and 100 out each" in text
+    store.close()
