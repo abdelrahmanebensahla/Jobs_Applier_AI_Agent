@@ -74,7 +74,6 @@ CODE_FIELD = re.compile(
 )
 # What a way-in script is, by what it does: sign in to an account the site has, or make one.
 SIGN_IN, CREATE = "signin", "create"
-WAY_IN_KINDS = (SIGN_IN, CREATE)
 
 # The browser tools that change the page: a click that went on to another page is settled before the next of them.
 ACTIONS = frozenset({"browser_click", "browser_click_at", "browser_type", "browser_select_option", "browser_upload_files", "browser_press_key", "browser_navigate"})
