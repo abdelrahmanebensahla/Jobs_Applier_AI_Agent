@@ -69,7 +69,7 @@ BUILTIN_IDENTITY = "applyRequired"
 BUILTIN_SAVE = "handler=HandleSaveNewUser"
 # An address a posting's page redirects to once the posting is gone: GoFasti's "/?message=page-not-found", Himalayas'
 # "/jobs?from=missing-job".
-GONE = re.compile(r"(?:page|job|posting)[-_]?not[-_]?found|missing[-_]job|jobnotfound|/404(?:\.html?)?(?:$|[/?])|error=404", re.I)
+GONE = re.compile(r"(?:page|job|posting)[-_]?not[-_]?found|missing[-_]job|jobnotfound|/404(?:\.html?)?(?:$|[/?])|error=404", re.IGNORECASE)
 # Words in an address that is a sign-in page.
 SIGN_IN = ("login", "log-in", "signin", "sign-in", "signup", "sign-up", "auth")
 # An Eightfold posting's address, and its public answer about it: `apply_redirect_url` when the employer's form is elsewhere

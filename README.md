@@ -43,9 +43,17 @@ Give it your resume. The job search finds the postings that fit, you pick, and i
 Pick the models in `~/.aihawk/aihawk.yaml`, one per role ([details](docs/configuration.md)):
 
 ```yaml
-model: anthropic/claude-sonnet-5-5        # fills the forms: needs tool calls and image input
+model: anthropic/claude-sonnet-5-5        # fills the forms: needs tool calls; reads screenshots when it can
 quick_model: anthropic/claude-haiku-5-5   # reads the resume, plans the search
 decision_model: anthropic/claude-haiku-5-5  # scores each posting against your CV
+```
+
+A model that reads no pictures, such as DeepSeek, fills the forms from the page's text alone:
+
+```yaml
+model: deepseek/deepseek-chat
+quick_model: deepseek/deepseek-chat
+decision_model: deepseek/deepseek-chat
 ```
 
 Set the provider's own variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ...), or paste the key when AIHawk asks. For a local model, name it `ollama/<model>` and no key is needed.
@@ -63,6 +71,17 @@ curl -LsSf https://raw.githubusercontent.com/abdelrahmanebensahla/Jobs_Applier_A
 ```
 
 The first start downloads about 250 MB and takes a minute or two; after that it opens in seconds, also without a connection. Nothing else needs installing first (on Linux, `curl`). The first application brings the browser, about 430 MB more, and opens it in a window: on Linux that needs a desktop.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `aihawk [RESUME]` | Opens the app: search, score, pick and apply. Each filled form waits for your yes before it is sent (`review_minutes`). |
+| `aihawk --usage` | Prints the tokens and the cost of every model call so far, by stage and by site. |
+| `aihawk --record URL` | Opens the browser on a form you fill yourself, with no AI, and saves each page's fields for writing a driver. Nothing is sent. |
+| `aihawk-batch setup \| search \| apply \| blocked \| answer` | The same with no screen, printing JSON, for a program that applies on someone's behalf. `AIHAWK_HOME` picks the folder of each person. |
+
+Every setting is in [Configuration](docs/configuration.md). Your CV, answers, keys and what AIHawk records stay in `~/.aihawk/` (or `AIHAWK_HOME`), never in this repository.
 
 ## Guides
 

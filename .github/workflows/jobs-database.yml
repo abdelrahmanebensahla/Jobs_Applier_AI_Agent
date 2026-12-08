@@ -23,6 +23,9 @@ concurrency:
 
 jobs:
   build:
+    # Only the repository that owns the Hugging Face dataset builds it: a fork has no HF_TOKEN for it, and its copy of
+    # this schedule would fail every five hours.
+    if: github.repository == 'feder-cr/Jobs_Applier_AI_Agent'
     runs-on: ubuntu-latest
     timeout-minutes: 200  # shorter than the five hours to the next run, so a hung build does not take its slot
     steps:

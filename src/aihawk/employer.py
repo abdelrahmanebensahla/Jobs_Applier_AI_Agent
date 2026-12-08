@@ -31,16 +31,16 @@ from aihawk.telemetry import vendor_of
 NOT_A_FORM = ("phenom", "other")
 # Keys a careers page's own data gives its Apply button's address under (Phenom: applyUrl, applyUrlEN).
 APPLY_KEYS = re.compile(r'"(?:applyUrl(?:EN)?|apply_url|applicationUrl|externalApplyUrl)"\s*:\s*"([^"]+)"')
-IFRAME = re.compile(r"<iframe\b[^>]*\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
-ANCHOR = re.compile(r"<a\b([^>]*)>(.*?)</a>", re.I | re.S)
-HREF = re.compile(r"\bhref\s*=\s*[\"']([^\"']+)[\"']", re.I)
+IFRAME = re.compile(r"<iframe\b[^>]*\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
+ANCHOR = re.compile(r"<a\b([^>]*)>(.*?)</a>", re.IGNORECASE | re.DOTALL)
+HREF = re.compile(r"\bhref\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
 TAG = re.compile(r"<[^>]+>")
 # Greenhouse's and Ashby's boards embedded in a company's own page, by the board's name.
-GREENHOUSE_EMBED = re.compile(r"greenhouse\.io/embed/job_(?:board|app)(?:/js)?\?(?:[^\"'\s]*&(?:amp;)?)?for=([\w-]+)", re.I)
-ASHBY_EMBED = re.compile(r"jobs\.ashbyhq\.com/([\w.-]+)/embed", re.I)
+GREENHOUSE_EMBED = re.compile(r"greenhouse\.io/embed/job_(?:board|app)(?:/js)?\?(?:[^\"'\s]*&(?:amp;)?)?for=([\w-]+)", re.IGNORECASE)
+ASHBY_EMBED = re.compile(r"jobs\.ashbyhq\.com/([\w.-]+)/embed", re.IGNORECASE)
 # SAP SuccessFactors' careers sites (careers.<company>.com/job/<title>/<id>/): their Apply wants an account of the site's own.
-SUCCESSFACTORS = re.compile(r"successfactors\.(?:com|eu)|sapsf\.", re.I)
-SUCCESSFACTORS_APPLY = re.compile(r"/talentcommunity/apply/\d+|career_ns=job_(?:listing|apply)", re.I)
+SUCCESSFACTORS = re.compile(r"successfactors\.(?:com|eu)|sapsf\.", re.IGNORECASE)
+SUCCESSFACTORS_APPLY = re.compile(r"/talentcommunity/apply/\d+|career_ns=job_(?:listing|apply)", re.IGNORECASE)
 
 # Words a company's name carries that its board's address usually leaves out.
 NAME_FILLER = {
