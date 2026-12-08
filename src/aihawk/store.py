@@ -91,6 +91,27 @@ CREATE TABLE IF NOT EXISTS usage (
 )
 """
 
+# What each application that opened a browser took of the model, one row per application: the run it was in (one start of the
+# app), its site (the form's host) and vendor, how it ended, its model turns, and its tokens and cost. To see what a site
+# costs fall as its forms are learned (aihawk --usage).
+APPLICATION_COSTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS application_costs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    run TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    site TEXT NOT NULL,
+    vendor TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    steps INTEGER NOT NULL,
+    tokens_in INTEGER NOT NULL,
+    cached INTEGER NOT NULL,
+    tokens_out INTEGER NOT NULL,
+    cost REAL NOT NULL
+)
+"""
+
 # Each resume tailored for a job, newest last: the resume's parts, the fit it scored (null when its score got no answer), how many
 # drafts it took, what the check refused, whether the base stood, and its PDF.
 VARIANTS_SCHEMA = """
@@ -146,7 +167,9 @@ CREATE TABLE IF NOT EXISTS learned_scripts (
     demoted INTEGER NOT NULL DEFAULT 0,
     job_id TEXT NOT NULL,
     kept INTEGER NOT NULL DEFAULT 0,
-    updated TEXT NOT NULL
+    updated TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'form',
+    family TEXT NOT NULL DEFAULT ''
 )
 """
 # A replayed script set aside after this many failures in a row.
@@ -295,6 +318,20 @@ def write_applied(path: Path, sent: list[Sent]) -> None:
 
 
 @dataclass(frozen=True)
+class Cost:
+    """What a group of applications took of the model: how many, how many sent, and the tokens and cost of each on average."""
+
+    name: str
+    applications: int
+    sent: int
+    tokens_in: int
+    tokens_out: int
+    cost: float
+    # By run: when its first application started. By site: the run these are of.
+    first: str = ""
+
+
+@dataclass(frozen=True)
 class Usage:
     """Model calls added up: how many, the tokens in (of them cached), the tokens out, the cost of the priced ones in dollars,
     and how many had no price."""
@@ -320,15 +357,28 @@ class Store:
         self._db.execute(FIT_SCHEMA)
         self._db.execute(VARIANTS_SCHEMA)
         self._db.execute(USAGE_SCHEMA)
+        self._db.execute(APPLICATION_COSTS_SCHEMA)
         self._db.execute(OUTREACH_SCHEMA)
         self._db.execute(LEARNED_SCHEMA)
         self._db.execute(SCRIPTS_SCHEMA)
         # The script replayed on each application running now, by its job: settled with its outcome (settle_scripts).
         self._replayed: dict[str, int] = {}
+        # The applications whose replayed script is another site's: what they learn is kept for their own site beside it.
+        self._borrowed: set[str] = set()
         # Answers left pending by an application that never ended (the app was closed during it) are not kept.
         self._db.execute("DELETE FROM learned_answers WHERE kept = 0")
         self._db.execute("DELETE FROM learned_scripts WHERE kept = 0")
         self._db.execute("CREATE INDEX IF NOT EXISTS resume_variants_job ON resume_variants (job_id)")
+        # A store from before the way in was learned: every script it holds is a form's.
+        script_columns = {row[1] for row in self._db.execute("PRAGMA table_info(learned_scripts)")}
+        if "kind" not in script_columns:
+            self._db.execute("ALTER TABLE learned_scripts ADD COLUMN kind TEXT NOT NULL DEFAULT 'form'")
+            self._db.commit()
+        # And from before scripts were borrowed by the vendor a site runs on: a vendor's site is its own family.
+        if "family" not in script_columns:
+            self._db.execute("ALTER TABLE learned_scripts ADD COLUMN family TEXT NOT NULL DEFAULT ''")
+            self._db.execute("UPDATE learned_scripts SET family = site WHERE site NOT LIKE '%.%'")
+            self._db.commit()
         # A store from before the cost was kept gets the column; the rows keep their nulls.
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
         if "cost" not in columns:
@@ -403,6 +453,42 @@ class Store:
             "INSERT INTO usage (at, stage, job_id, model, tokens_in, cached, tokens_out, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (_now(), *used)
         )
         self._db.commit()
+
+    def add_application_cost(
+        self, run: str, job_id: str, site: str, vendor: str, status: str, reason: str, steps: int, tokens: tuple[int, int, int], cost: float
+    ) -> None:
+        """What one application took of the model: `tokens` in, of them cached, and out."""
+        self._db.execute(
+            "INSERT INTO application_costs (at, run, job_id, site, vendor, status, reason, steps, tokens_in, cached, tokens_out, cost)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (_now(), run, job_id, site, vendor, status, reason or "", steps, *tokens, cost),
+        )
+        self._db.commit()
+
+    def costs_by_run(self, limit: int = 10) -> list[Cost]:
+        """Each run's applications on average, the latest run first."""
+        rows = self._db.execute(
+            "SELECT run, COUNT(*), SUM(status IN ('submitted', 'unconfirmed')), AVG(tokens_in), AVG(tokens_out), AVG(cost), MIN(at)"
+            " FROM application_costs GROUP BY run ORDER BY MIN(id) DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [Cost(row[0], row[1], row[2] or 0, round(row[3] or 0), round(row[4] or 0), row[5] or 0.0, row[6]) for row in rows]
+
+    def costs_by_site(self, limit: int = 15) -> list[tuple[Cost, Cost]]:
+        """Each site's applications on average in the first run it was in and in the latest, the busiest sites first."""
+        sites = [row[0] for row in self._db.execute(
+            "SELECT site FROM application_costs GROUP BY site ORDER BY COUNT(*) DESC, MAX(id) DESC LIMIT ?", (limit,)
+        ).fetchall()]
+        out = []
+        for site in sites:
+            runs = self._db.execute(
+                "SELECT run, COUNT(*), SUM(status IN ('submitted', 'unconfirmed')), AVG(tokens_in), AVG(tokens_out), AVG(cost), MIN(at)"
+                " FROM application_costs WHERE site = ? GROUP BY run ORDER BY MIN(id)",
+                (site,),
+            ).fetchall()
+            first, last = runs[0], runs[-1]
+            out.append(tuple(Cost(site, row[1], row[2] or 0, round(row[3] or 0), round(row[4] or 0), row[5] or 0.0, row[0]) for row in (first, last)))
+        return out  # type: ignore[return-value]
 
     def usage(self, since: str = "") -> list[Usage]:
         """The ledger added up by stage, the calls at or after `since` (an ISO time; "" for all of them)."""
@@ -618,26 +704,75 @@ class Store:
         return cursor.rowcount
 
     # How forms were filled on sites with no fill script, to fill them again with no model (replay.py).
-    def scripts(self, site: str) -> list[Script]:
-        """The site's kept scripts that are not set aside, the most sent with first."""
+    def scripts(self, site: str, kind: str = "form") -> list[Script]:
+        """The site's kept scripts of a kind (a form's, or a way in's: replay.SIGN_IN, replay.CREATE) that are not set aside, the
+        most sent with first."""
         rows = self._db.execute(
-            "SELECT id, body, successes, failures FROM learned_scripts WHERE site = ? AND kept = 1 AND demoted = 0 ORDER BY successes DESC, id DESC",
-            (site,),
+            "SELECT id, site, body, successes, failures, kind, family FROM learned_scripts WHERE site = ? AND kind = ? AND kept = 1 AND demoted = 0"
+            " ORDER BY successes DESC, id DESC",
+            (site, kind),
         ).fetchall()
-        return [script for row in rows if (script := Script.from_json(site, row["body"], row["id"], row["successes"], row["failures"]))]
+        return self._scripts(rows)
+
+    @staticmethod
+    def _scripts(rows: list[sqlite3.Row]) -> list[Script]:
+        return [
+            script for row in rows
+            if (script := Script.from_json(row["site"], row["body"], row["id"], row["successes"], row["failures"], row["kind"], row["family"]))
+        ]
+
+    # The most scripts of other sites read to find one with the same layout.
+    LIKE_MOST = 300
+
+    def scripts_like(self, kind: str = "form", family: str = "") -> list[Script]:
+        """Every site's kept scripts of a kind, or only those of one family (the vendor a site runs on), the most sent first:
+        to borrow from when a site has none of its own."""
+        rows = self._db.execute(
+            "SELECT id, site, body, successes, failures, kind, family FROM learned_scripts WHERE kind = ? AND kept = 1 AND demoted = 0"
+            " AND (? = '' OR family = ?) ORDER BY successes DESC, id DESC LIMIT ?",
+            (kind, family, family, self.LIKE_MOST),
+        ).fetchall()
+        return self._scripts(rows)
 
     def keep_script(self, job_id: str, script: Script) -> None:
-        """A form's script, pending until its application ends; the latest one, when the form was made ready again."""
-        self._db.execute("DELETE FROM learned_scripts WHERE job_id = ? AND kept = 0", (job_id,))
+        """A form's script, or its way in's, pending until its application ends; the latest one, when the form was made ready again."""
+        self._db.execute("DELETE FROM learned_scripts WHERE job_id = ? AND kept = 0 AND kind = ?", (job_id, script.kind))
         self._db.execute(
-            "INSERT INTO learned_scripts (site, shape, body, job_id, kept, updated) VALUES (?, ?, ?, ?, 0, ?)",
-            (script.site, script.shape, script.to_json(), job_id, _now()),
+            "INSERT INTO learned_scripts (site, shape, body, job_id, kept, updated, kind, family) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+            (script.site, script.shape, script.to_json(), job_id, _now(), script.kind, script.family),
         )
         self._db.commit()
 
-    def used_script(self, job_id: str, script_id: int) -> None:
-        """That the form of `job_id` was replayed from the script `script_id`."""
+    def way_in_went(self, script_id: int, went: bool) -> None:
+        """How a way-in script replayed went: through to the form, or not (set aside at DEMOTED_AT failures in a row)."""
+        if went:
+            self._db.execute("UPDATE learned_scripts SET successes = successes + 1, failures = 0, updated = ? WHERE id = ?", (_now(), script_id))
+        else:
+            self._db.execute(
+                "UPDATE learned_scripts SET failures = failures + 1, demoted = (failures + 1 >= ?), updated = ? WHERE id = ?", (DEMOTED_AT, _now(), script_id)
+            )
+        self._db.commit()
+
+    def _settle_way_in(self, job_id: str) -> None:
+        """A way in the agent went through on this form, kept: it is noted only once the form was filled, so it worked. It takes
+        the place of the site's script of the same kind and first page."""
+        for pending in self._db.execute("SELECT id, site, shape, body, kind FROM learned_scripts WHERE job_id = ? AND kept = 0 AND kind != 'form'", (job_id,)).fetchall():
+            same = self._db.execute(
+                "SELECT id FROM learned_scripts WHERE site = ? AND kind = ? AND shape = ? AND kept = 1 ORDER BY id DESC", (pending["site"], pending["kind"], pending["shape"])
+            ).fetchone()
+            if same is not None:
+                self._db.execute(
+                    "UPDATE learned_scripts SET body = ?, successes = successes + 1, failures = 0, demoted = 0, updated = ? WHERE id = ?", (pending["body"], _now(), same["id"])
+                )
+                self._db.execute("DELETE FROM learned_scripts WHERE id = ?", (pending["id"],))
+            else:
+                self._db.execute("UPDATE learned_scripts SET kept = 1, successes = 1, updated = ? WHERE id = ?", (_now(), pending["id"]))
+
+    def used_script(self, job_id: str, script_id: int, borrowed: bool = False) -> None:
+        """That the form of `job_id` was replayed from the script `script_id`, `borrowed` from another site."""
         self._replayed[job_id] = script_id
+        if borrowed:
+            self._borrowed.add(job_id)
 
     def settle_scripts(self, job_id: str, sent: bool, form_fault: bool = False) -> str:
         """A form's pending script and the one replayed on it, settled with how its application ended. Sent: the pending
@@ -645,13 +780,20 @@ class Store:
         failures. Not sent: the pending one is dropped, and when the form itself went wrong (`form_fault`) the replayed one
         counts a failure, set aside at DEMOTED_AT in a row. What happened, in a word: kept, improved, demoted or nothing."""
         used = self._replayed.pop(job_id, None)
-        pending = self._db.execute("SELECT id, site, shape, body FROM learned_scripts WHERE job_id = ? AND kept = 0", (job_id,)).fetchone()
+        borrowed = job_id in self._borrowed
+        self._borrowed.discard(job_id)
+        self._settle_way_in(job_id)
+        pending = self._db.execute("SELECT id, site, shape, body FROM learned_scripts WHERE job_id = ? AND kept = 0 AND kind = 'form'", (job_id,)).fetchone()
         what = ""
         if sent:
+            if pending is not None and borrowed and used is not None:
+                # The other site's script did its part: counted a success there, and this site keeps its own.
+                self._db.execute("UPDATE learned_scripts SET successes = successes + 1, failures = 0, updated = ? WHERE id = ?", (_now(), used))
+                used = None
             if pending is not None:
                 same = used
                 if same is None and (row := self._db.execute(
-                    "SELECT id FROM learned_scripts WHERE site = ? AND shape = ? AND kept = 1 ORDER BY id DESC", (pending["site"], pending["shape"])
+                    "SELECT id FROM learned_scripts WHERE site = ? AND shape = ? AND kind = 'form' AND kept = 1 ORDER BY id DESC", (pending["site"], pending["shape"])
                 ).fetchone()):
                     same = row["id"]
                 if same is not None:

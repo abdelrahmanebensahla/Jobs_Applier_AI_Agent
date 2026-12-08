@@ -212,7 +212,8 @@ def test_the_same_call_with_the_same_answer_is_warned_then_stopped_and_nothing_i
     assert report.status == "blocked" and "going round in circles: browser_press_key" in report.summary
     told = [m["content"] for m in model.requests[-1]["messages"] if isinstance(m, dict) and m.get("role") == "user"]
     assert sum("nothing on the page changes" in str(text) for text in told) == 1
-    assert len(browser.calls) == LOOP_STOP and browser.clicks() == []
+    # Besides the reads of what the page is (apply.FINGERPRINT), only the repeated key was sent to the page.
+    assert len([call for call in browser.calls if call[0] != "browser_evaluate"]) == LOOP_STOP and browser.clicks() == []
 
 
 class _MovingList(ScriptedBrowser):
@@ -1050,8 +1051,12 @@ def test_small_answers_the_brief_and_the_rules_are_never_cut(monkeypatch: pytest
     assert sum(len(answer) > 4000 for answer in answers) == 3
 
 
-def test_the_cut_is_off_and_no_reading_is_changed() -> None:
-    assert apply_module.TRIM_READINGS is False
+def test_the_cut_is_on_unless_it_is_turned_off() -> None:
+    assert apply_module.TRIM_READINGS is True
+
+
+def test_the_cut_turned_off_changes_no_reading(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(apply_module, "TRIM_READINGS", False)
     model = fill_with_readings([read_page()] * 12)
     assert all(len(answer) > 4000 and apply_module.EARLIER_READING not in answer for answer in tool_answers(model.seen[-1]))
 

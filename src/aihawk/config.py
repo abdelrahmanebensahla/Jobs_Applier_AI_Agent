@@ -39,16 +39,19 @@ DEFAULT_MAX_BROWSERS = 5
 # How many of those windows may work on one application site's vendor at once (Greenhouse, Lever, Workday, Ashby...).
 DEFAULT_MAX_PER_SITE = 2
 # The most one form may take of the model before it is left for the person: turns, and tokens sent in all.
-DEFAULT_MAX_FORM_TURNS = 60
-DEFAULT_MAX_FORM_TOKENS = 1_500_000
+DEFAULT_MAX_FORM_TURNS = 40
+DEFAULT_MAX_FORM_TOKENS = 400_000
 # What is done with a site that wants its own sign-in before its form (Workday, Oracle, Y Combinator's Work at a Startup,
 # Wellfound, LinkedIn, Indeed): left for the person (needs_you), or tried like any other (try).
 WALLED_SITES = ("needs_you", "try")
 # Those sites by the name walled_sites gives them, and "*" for every one not named.
 WALLED_NAMES = ("workday", "oracle", "ycombinator", "wellfound", "linkedin", "indeed", "jobicy", "successfactors", "eightfold")
 ANY_WALLED = "*"
-# Workday is tried: its account is made and signed in to by code, with no model turn (signin.py). The rest wait for the person.
-DEFAULT_WALLED = {ANY_WALLED: "needs_you", "workday": "try"}
+# Workday is tried: its account is made and signed in to by code, with no model turn (signin.py). Oracle and Eightfold are tried
+# too, since 2026-12-07: a form there is capped at 40 turns and 250,000 tokens (apply.ACCOUNT_SITE_LIMITS) and ended once it
+# stops changing the page, where the runs before went to 1.5 million; and the first way in the agent gets through is learned
+# and replayed with no model on every company on that vendor (replay.py). The rest wait for the person.
+DEFAULT_WALLED = {ANY_WALLED: "needs_you", "workday": "try", "oracle": "try", "eightfold": "try"}
 MAX_BROWSERS = 8
 MAX_REVIEW_MINUTES = 240
 

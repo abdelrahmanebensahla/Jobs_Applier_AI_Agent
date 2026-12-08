@@ -17,6 +17,7 @@ form's page is never left: going back to it would mean signing in again, and Wor
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import shutil
@@ -68,8 +69,9 @@ MAILBOX_SIGNED_OUT_WORDS = "The mailbox is not signed in."
 NO_ACCOUNT = re.compile(r"does not exist|no account|not registered|create an account", re.IGNORECASE)
 EXISTS = re.compile(r"already exists|already registered|already in use|sign in instead", re.IGNORECASE)
 
-# Reads the code a site mailed: the vendor whose mail it is, and the codes already tried; "" when none came.
-CodeReader = Callable[[str, set[str]], Awaitable[str]]
+# Reads the code a site mailed: the vendor whose mail it is, and the codes already tried; "" when none came. With link=True it
+# reads the confirmation link instead, one on `host`'s site or one whose words say it confirms.
+CodeReader = Callable[..., Awaitable[str]]
 
 
 class MailboxSignedOut(Exception):
@@ -238,6 +240,19 @@ SEARCH = {
 }
 # The words a site's mail is searched by: its sender's domain, else what its message says.
 SENDERS = {"workday": "{from:myworkday.com verification code}"}
+# Any other site's mail: a recent message that names a code or a confirmation.
+ANY_SENDER = "{code verification verify passcode confirm activate}"
+# A confirmation link in a message: its address or its words say it verifies, confirms or activates.
+CONFIRMS = re.compile(r"verif|confirm|activat|validat", re.IGNORECASE)
+# The links of the first message a search shows, opened: Gmail's and Outlook's message bodies.
+OPEN_FIRST = {
+    "gmail": "(() => { const row = document.querySelector('tr.zA'); if (row) row.click(); return !!row; })()",
+    "outlook": "(() => { const row = document.querySelector('[role=option]'); if (row) row.click(); return !!row; })()",
+}
+LINKS = {
+    "gmail": "Array.from(document.querySelectorAll('.a3s a[href]')).map(a => [a.href, (a.innerText || '').trim().slice(0, 60)])",
+    "outlook": "Array.from(document.querySelectorAll('[aria-label=\"Message body\"] a[href]')).map(a => [a.href, (a.innerText || '').trim().slice(0, 60)])",
+}
 # A code: four to eight digits, written within some words after a word that names it.
 CODE = re.compile(r"(?:code|verif\w*|passcode|one[- ]time)[^0-9]{0,60}?\b(\d{4,8})\b", re.IGNORECASE | re.DOTALL)
 # How long a code is waited for, and how often the mailbox is read again meanwhile.
@@ -245,6 +260,17 @@ MAIL_WAIT_S = 150.0
 MAIL_POLL_S = 15.0
 # One reader at a time: every reader opens the same copy of the profile.
 MAIL_LOCK = asyncio.Lock()
+
+
+def link_in(links: list[Any], host: str, tried: set[str]) -> str:
+    """The confirmation link among a message's links ([address, words] each): one on the site's own domain first, then any whose
+    address or words say it confirms; never one tried already; "" when there is none."""
+    site = ".".join((host or "").lower().split(".")[-2:])
+    found = [(str(pair[0]), str(pair[1])) for pair in links if isinstance(pair, list) and len(pair) == 2 and str(pair[0]).startswith("https://")]
+    fresh = [(href, words) for href, words in found if href not in tried]
+    ours = [href for href, words in fresh if site and (urlsplit(href).hostname or "").endswith(site) and CONFIRMS.search(href + " " + words)]
+    confirming = [href for href, words in fresh if CONFIRMS.search(href + " " + words)]
+    return next(iter(ours or confirming), "")
 
 
 def codes_in(text: str) -> list[str]:
@@ -258,11 +284,11 @@ def mailbox_reader(profile: Path, copy: Path, home: Path, provider: str) -> Code
     if provider not in SEARCH:
         return None
 
-    async def read(vendor: str, tried: set[str]) -> str:
+    async def read(vendor: str, tried: set[str], link: bool = False, host: str = "") -> str:
         # Imported here: apply.py imports this module, and the browser server is its.
         from aihawk.apply import _address_now, _open_browser, _server, tool_text
 
-        url = SEARCH[provider](SENDERS.get(vendor, "verification code"))
+        url = SEARCH[provider](SENDERS.get(vendor, ANY_SENDER))
         async with MAIL_LOCK:
             shutil.rmtree(copy, ignore_errors=True)
             if profile.is_dir():
@@ -276,10 +302,19 @@ def mailbox_reader(profile: Path, copy: Path, home: Path, provider: str) -> Code
                         await asyncio.sleep(3)
                         if urlsplit(await _address_now(session)).hostname != MAIL_HOSTS[provider]:
                             raise MailboxSignedOut(provider)
-                        text = tool_text(await session.call_tool("browser_read_text", {"selector": "body"}))
-                        fresh = [code for code in codes_in(text) if code not in tried]
-                        if fresh:
-                            return fresh[0]
+                        if link:
+                            opened = tool_text(await session.call_tool("browser_evaluate", {"expression": OPEN_FIRST[provider]}))
+                            if opened.strip() == "true":
+                                await asyncio.sleep(2)
+                                with contextlib.suppress(ValueError):
+                                    links = json.loads(tool_text(await session.call_tool("browser_evaluate", {"expression": LINKS[provider]})))
+                                    if isinstance(links, list) and (found := link_in(links, host, tried)):
+                                        return found
+                        else:
+                            text = tool_text(await session.call_tool("browser_read_text", {"selector": "body"}))
+                            fresh = [code for code in codes_in(text) if code not in tried]
+                            if fresh:
+                                return fresh[0]
                         if time.monotonic() >= deadline:
                             return ""
                         await asyncio.sleep(MAIL_POLL_S)

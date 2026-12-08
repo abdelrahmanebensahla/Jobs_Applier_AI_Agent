@@ -113,15 +113,15 @@ def test_any_other_posting_goes_on_with_no_request(url: str) -> None:
     assert ask(url, {}) == (Route(url), [])
 
 
-def test_walled_sites_tries_workday_and_leaves_the_rest_for_the_person_unless_set(tmp_path: Path) -> None:
-    assert load_config(tmp_path).walled_sites == {"*": "needs_you", "workday": "try"}
+def test_walled_sites_tries_workday_oracle_and_eightfold_and_leaves_the_rest_for_the_person_unless_set(tmp_path: Path) -> None:
+    assert load_config(tmp_path).walled_sites == {"*": "needs_you", "workday": "try", "oracle": "try", "eightfold": "try"}
     (tmp_path / "aihawk.yaml").write_text("walled_sites: try\n", encoding="utf-8")
     assert load_config(tmp_path).walled_sites == {"*": "try"}
     (tmp_path / "aihawk.yaml").write_text("walled_sites: needs_you\n", encoding="utf-8")
     assert load_config(tmp_path).walled_sites == {"*": "needs_you"}
     # One site named: the others keep the default.
-    (tmp_path / "aihawk.yaml").write_text("walled_sites:\n  oracle: try\n", encoding="utf-8")
-    assert load_config(tmp_path).walled_sites == {"*": "needs_you", "workday": "try", "oracle": "try"}
+    (tmp_path / "aihawk.yaml").write_text("walled_sites:\n  oracle: needs_you\n", encoding="utf-8")
+    assert load_config(tmp_path).walled_sites == {"*": "needs_you", "workday": "try", "oracle": "needs_you", "eightfold": "try"}
     for wrong in ("walled_sites: maybe\n", "walled_sites:\n  monster: try\n", "walled_sites:\n  workday: sure\n", "walled_sites: [try]\n"):
         (tmp_path / "aihawk.yaml").write_text(wrong, encoding="utf-8")
         with pytest.raises(ConfigError, match="walled_sites"):
@@ -150,7 +150,8 @@ def test_an_application_to_a_walled_site_opens_no_browser_and_says_why(tmp_path:
     monkeypatch.setattr(session_module, "apply_to_job", apply_to_job)
     session = Session(tmp_path)
     session._client = SimpleNamespace()  # type: ignore[assignment]
-    url = "https://iaaviz.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/7675"
+    # A careers site on SuccessFactors is left for the person by default.
+    url = "https://career5.successfactors.eu/careers?company=acme&career_job_req_id=7675"
     session.store.add(Job(url, "Acme", "Engineer", "Rome", url, url, "Build"))
     item = session.store.get(url)
     assert item is not None
