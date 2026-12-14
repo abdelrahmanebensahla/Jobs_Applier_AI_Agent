@@ -524,22 +524,31 @@ class Store:
         """Record a job seen in a search; True when it is new. A known job keeps its status and score."""
         return self.add_all([job]) == 1
 
-    def add_all(self, jobs: list[Job]) -> int:
+    def add_all(self, jobs: list[Job], most: int | None = None) -> int:
         """Record the jobs a search found; how many are new. A known job keeps its status and score, and so does one
-        known under another of its links: the same key is the same posting, and is not added again."""
+        known under another of its links: the same key is the same posting, and is not added again. With `most`, the jobs
+        are taken in order until that many new ones are added, and the rest are left for a later search."""
         now = _now()
         new = 0
-        for job, key in zip(jobs, posting_keys([job.url for job in jobs]), strict=True):
-            # Only a link has a key worth comparing: another address entirely is another job.
-            known = "SELECT 1 FROM jobs WHERE id = ? OR (key = ? AND url LIKE 'http%')" if job.url.startswith("http") else "SELECT 1 FROM jobs WHERE id = ?"
-            if self._db.execute(known, (job.id, key) if job.url.startswith("http") else (job.id,)).fetchone():
-                continue
-            self._db.execute(
-                "INSERT INTO jobs (id, key, company, title, location, url, apply_url, description, lexical, first_seen, updated)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (job.id, key, job.company, job.title, job.location, job.url, job.apply_url, job.description, job.lexical, now, now),
-            )
-            new += 1
+        # In parts: the keys of a few thousand links are computed only as far as the new jobs wanted reach.
+        step = len(jobs) if most is None else max(most, 1) * 2
+        for start in range(0, len(jobs), max(step, 1)):
+            part = jobs[start : start + step]
+            for job, key in zip(part, posting_keys([job.url for job in part]), strict=True):
+                if most is not None and new >= most:
+                    break
+                # Only a link has a key worth comparing: another address entirely is another job.
+                known = "SELECT 1 FROM jobs WHERE id = ? OR (key = ? AND url LIKE 'http%')" if job.url.startswith("http") else "SELECT 1 FROM jobs WHERE id = ?"
+                if self._db.execute(known, (job.id, key) if job.url.startswith("http") else (job.id,)).fetchone():
+                    continue
+                self._db.execute(
+                    "INSERT INTO jobs (id, key, company, title, location, url, apply_url, description, lexical, first_seen, updated)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (job.id, key, job.company, job.title, job.location, job.url, job.apply_url, job.description, job.lexical, now, now),
+                )
+                new += 1
+            if most is not None and new >= most:
+                break
         self._db.commit()
         return new
 

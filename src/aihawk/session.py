@@ -18,7 +18,7 @@ from aihawk import errors
 from aihawk.apply import LIMITS, MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, Reviewer, apply_to_job, limits_for, mail_provider, signed_in, site_of
 from aihawk.apply import sign_in as sign_in_browser
 from aihawk.config import DEFAULT_MAX_PER_SITE, Config, ConfigError, key_variable, load_config, provider_name
-from aihawk.database import load_manifest, search
+from aihawk.database import RECALL, load_manifest, search
 from aihawk.known import MEMORY, names
 from aihawk.library import Library
 from aihawk.liveness import posting_is_closed
@@ -244,8 +244,16 @@ class Session:
 
     async def find(self) -> int:
         """Bring the postings for this search, of those on this computer, into the store; how many are new."""
-        jobs = await asyncio.to_thread(search, self.library, self.config.filters, self.config.max_age_days)
-        new = self.store.add_all(jobs)
+        if self.library.complete():
+            # Every match, and the best RECALL of those not in the list yet: the jobs already seen, applied to or passed
+            # over must not fill the window and hide the new ones ranked below them. That was "No new jobs" on a refresh
+            # while thousands of matching postings had never been shown.
+            jobs = await asyncio.to_thread(search, self.library, self.config.filters, self.config.max_age_days, None)
+            new = self.store.add_all(jobs, RECALL)
+        else:
+            # While the chunks still come, every job found is scored at once: only the best RECALL, as each round ranks them.
+            jobs = await asyncio.to_thread(search, self.library, self.config.filters, self.config.max_age_days)
+            new = self.store.add_all(jobs)
         self.telemetry.search(found=len(jobs), new=new)
         return new
 

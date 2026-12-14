@@ -686,3 +686,49 @@ def test_a_download_stops_at_its_next_part_when_aihawk_closes(tmp_path: Path, mo
     with pytest.raises(Stopped):
         library.sync(manifest, "unused")
     assert not library.chunk_files() and not list((tmp_path / "here").rglob("*.part"))
+
+
+def test_add_all_stops_after_the_new_jobs_wanted_and_skips_the_known_ones(tmp_path: Path) -> None:
+    store = Store(tmp_path / "jobs.db")
+    jobs = [Job(f"https://jobs.lever.co/a/{n}", "Acme", f"Engineer {n}", "", f"https://jobs.lever.co/a/{n}", "", "") for n in range(10)]
+    store.add_all(jobs[:4])
+    # The four known ones take no place: the next three after them are the new ones.
+    assert store.add_all(jobs, 3) == 3
+    assert {item.job.id for item in store.all()} == {job.id for job in jobs[:7]}
+    assert store.add_all(jobs, 100) == 3
+    store.close()
+
+
+def test_a_refresh_finds_new_jobs_below_a_window_full_of_jobs_already_seen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The jobs already in the list, applied to or not, filled the RECALL best of a search, and every new posting ranked
+    below them was never added: a refresh said "No new jobs" with thousands unseen."""
+    import asyncio
+
+    from aihawk import session as session_module
+    from aihawk.session import Session
+
+    ranked = [Job(f"https://jobs.lever.co/a/{n}", "Acme", f"Engineer {n}", "", f"https://jobs.lever.co/a/{n}", "", "") for n in range(12)]
+    limits: list[int | None] = []
+
+    def fake_search(library: Library, filters: Filters, days: int, limit: int | None = 5) -> list[Job]:
+        limits.append(limit)
+        return ranked[:limit]
+
+    monkeypatch.setattr(session_module, "search", fake_search)
+    monkeypatch.setattr(session_module, "RECALL", 5)
+    (tmp_path / "cv.md").write_text("# Ada\nPython\n", encoding="utf-8")
+    session = Session(tmp_path)
+    session.store.add_all(ranked[:5])
+    for job in ranked[:5]:
+        session.store.set_status(job.id, "submitted", "sent")
+
+    monkeypatch.setattr(session.library, "complete", lambda: True)
+    assert asyncio.run(session.find()) == 5
+    assert limits[-1] is None
+    assert {item.job.id for item in session.store.with_status("new")} == {job.id for job in ranked[5:10]}
+
+    # While the database still comes, only the best RECALL, as before: each round's new jobs are all scored at once.
+    monkeypatch.setattr(session.library, "complete", lambda: False)
+    assert asyncio.run(session.find()) == 0
+    assert limits[-1] == 5
+    session.store.close()
