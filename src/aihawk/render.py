@@ -108,9 +108,10 @@ def template_text(workspace: Path) -> str:
 
 @dataclass(frozen=True)
 class Layout:
-    """How tight a resume is set: the body type in points, the margins in inches, and the space between parts, 1 the roomiest."""
+    """How tight a resume is set: the type size in points (10 or 11, the sizes LaTeX's article class sets everything from), the
+    margins in inches, and the space between parts, 1 the template's own."""
 
-    size: float
+    size: int
     margin: float
     space: float
 
@@ -118,30 +119,24 @@ class Layout:
         """What the template reads, each a number as text."""
 
         def pt(number: float) -> str:
-            return f"{number:.2f}"
+            return f"{number:.1f}"
 
         return {
-            "size": pt(self.size),
-            "lead": pt(self.size * 1.22),
-            "name": pt(self.size * 2.1),
-            "name_lead": pt(self.size * 2.5),
-            "headline": pt(self.size * 1.15),
-            "heading": pt(self.size * 1.05),
-            "small": pt(self.size * 0.92),
+            "size": str(self.size),
             "margin": f"{self.margin:.2f}",
-            "before_heading": pt(9 * self.space + 2),
-            "after_heading": pt(3 * self.space + 1),
-            "between": pt(5 * self.space + 1),
-            "gap": pt(1.2 * self.space),
+            "before_heading": pt(8 * self.space),
+            "after_heading": pt(4 * self.space),
+            "between": pt(3 * self.space),
+            "gap": pt(1 * self.space),
         }
 
 
-# Roomiest first. The last is the tightest a resume is set: 10pt type and half-inch margins still read well printed.
+# Roomiest first: the first is the plain template's own look. The last is the tightest a resume is set: 10pt type and
+# half-inch margins still read well printed.
 LAYOUTS = (
-    Layout(11, 0.75, 1.0),
-    Layout(10.5, 0.7, 0.85),
-    Layout(10.5, 0.6, 0.7),
-    Layout(10, 0.55, 0.55),
+    Layout(11, 0.7, 1.0),
+    Layout(11, 0.6, 0.7),
+    Layout(10, 0.6, 0.7),
     Layout(10, 0.5, 0.4),
 )
 

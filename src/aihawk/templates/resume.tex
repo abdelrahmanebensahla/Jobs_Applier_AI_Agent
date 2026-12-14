@@ -1,52 +1,36 @@
-%# A plain one-column resume on one page. Every \VAR{} is escaped for LaTeX before it is written: a template cannot print raw
-%# text. To use your own, put a resume.tex beside aihawk.yaml with the same slots: name, headline, contact (and contact_items,
-%# each a text and a url), summary, skills (and skill_groups, each a label and items), experience, projects (each with a stack),
-%# education and other. layout holds the type sizes and spaces AIHawk tightens until the resume fits on one page: use it, and
-%# yours is tightened the same way.
-\documentclass[10pt]{article}
-\usepackage[letterpaper, margin=\VAR{layout.margin}in]{geometry}
+%# A plain one-column resume. Every \VAR{} is escaped for LaTeX before it is written: a template cannot print raw text.
+%# To use your own, put a resume.tex beside aihawk.yaml with the same slots: name, headline, contact (and contact_items,
+%# each a text and a url), summary, skills (and skill_groups, each a label and items), experience, projects (each with a
+%# stack), education and other. layout holds the type size, margin and spaces AIHawk tightens until the resume fits on one
+%# page: use it, and yours is tightened the same way.
+\documentclass[\VAR{layout.size}pt]{article}
+\usepackage[margin=\VAR{layout.margin}in]{geometry}
 \usepackage{fontspec}
-\setmainfont{texgyreheros}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
-\usepackage{xcolor}
-\definecolor{ink}{HTML}{1A1A1A}
-\definecolor{accent}{HTML}{1F3A5F}
-\definecolor{quiet}{HTML}{555555}
 \usepackage[hidelinks]{hyperref}
 \usepackage{enumitem}
-\setlist[itemize]{leftmargin=1.1em, labelsep=0.45em, topsep=\VAR{layout.gap}pt, itemsep=\VAR{layout.gap}pt, parsep=0pt, partopsep=0pt, label={\color{quiet}\textbullet}}
-\newcommand{\body}{\fontsize{\VAR{layout.size}pt}{\VAR{layout.lead}pt}\selectfont}
+\setlist[itemize]{leftmargin=1.2em, topsep=\VAR{layout.gap}pt, itemsep=0pt, parsep=0pt}
 \setlength{\parindent}{0pt}
-\setlength{\parskip}{0pt}
 \pagestyle{empty}
-\raggedright
-\hyphenpenalty=10000
-\exhyphenpenalty=10000
-\emergencystretch=3em
-\color{ink}
-\newcommand{\heading}[1]{\vspace{\VAR{layout.before_heading}pt}{\fontsize{\VAR{layout.heading}pt}{\VAR{layout.heading}pt}\selectfont\bfseries\color{accent}\MakeUppercase{#1}}\par\vspace{2pt}{\color{accent!60}\hrule height 0.6pt}\vspace{\VAR{layout.after_heading}pt}}
-\newcommand{\between}{\vspace{\VAR{layout.between}pt}}
-\newcommand{\aside}[1]{{\fontsize{\VAR{layout.small}pt}{\VAR{layout.lead}pt}\selectfont\color{quiet}#1}}
-\newcommand{\sep}{\discretionary{}{}{\hbox{\enspace\textperiodcentered\enspace}}}
+%# Room to stretch a line's spaces rather than let a word run past the margin.
+\emergencystretch=2em
+\newcommand{\heading}[1]{\vspace{\VAR{layout.before_heading}pt}{\large\bfseries #1}\par\vspace{1pt}\hrule\vspace{\VAR{layout.after_heading}pt}}
+%# Between two contact details: a line may break there, and then shows no dot.
+\newcommand{\sep}{\discretionary{}{}{\hbox{ · }}}
 
 \begin{document}
-\body
 
-{%
-%# The contact line breaks only between its items, at a \sep.
-\exhyphenpenalty=0
-{\fontsize{\VAR{layout.name}pt}{\VAR{layout.name_lead}pt}\selectfont\bfseries \VAR{name}}\par
+{\LARGE\bfseries \VAR{name}}\par
 %% if headline
-\vspace{2pt}{\fontsize{\VAR{layout.headline}pt}{\VAR{layout.lead}pt}\selectfont \VAR{headline}}\par
+\vspace{2pt}{\large \VAR{headline}}\par
 %% endif
 %% if contact_items
-\vspace{2pt}%
+\vspace{2pt}
+{\raggedright\exhyphenpenalty=0
 %% for item in contact_items
 \BLOCK{if not loop.first}\sep\BLOCK{endif}\mbox{\BLOCK{if item.url}\href{\VAR{item.url}}{\VAR{item.text}}\BLOCK{else}\VAR{item.text}\BLOCK{endif}}%
 %% endfor
-\par
+\par}
 %% endif
-}
-\vspace{0pt}
 
 %% if summary
 \heading{Summary}
@@ -56,17 +40,17 @@
 %% if skill_groups
 \heading{Skills}
 %% for group in skill_groups
-\BLOCK{if group.label}\textbf{\VAR{group.label}:} \BLOCK{endif}\VAR{group['items'] | join(", ")}\par
+\BLOCK{if group.label}\VAR{group.label}: \BLOCK{endif}\VAR{group['items'] | join(", ")}\par
 %% endfor
 %% endif
 
 %% if experience
 \heading{Experience}
 %% for job in experience
-\BLOCK{if not loop.first}\between\BLOCK{endif}
-\textbf{\VAR{job.title or job.company}}\hfill\aside{\VAR{job.dates}}\par
-%% if (job.title and job.company) or job.location
-\textit{\BLOCK{if job.title}\VAR{job.company}\BLOCK{endif}}\hfill\aside{\VAR{job.location}}\par
+\textbf{\VAR{job.title}}\BLOCK{if job.company}, \VAR{job.company}\BLOCK{endif}
+\hfill \VAR{job.dates}\par
+%% if job.location
+{\small \VAR{job.location}}\par
 %% endif
 %% if job.bullets
 \begin{itemize}
@@ -75,35 +59,33 @@
 %% endfor
 \end{itemize}
 %% endif
+\vspace{\VAR{layout.between}pt}
 %% endfor
 %% endif
 
 %% if projects
 \heading{Projects}
 %% for project in projects
-\BLOCK{if not loop.first}\between\BLOCK{endif}
 \textbf{\VAR{project.name}}\par
-%% if project.stack
-\aside{\textit{\VAR{project.stack}}}\par
-%% endif
-%% if project.bullets
+%% if project.stack or project.bullets
 \begin{itemize}
+%% if project.stack
+  \item \VAR{project.stack}
+%% endif
 %% for bullet in project.bullets
   \item \VAR{bullet}
 %% endfor
 \end{itemize}
 %% endif
+\vspace{\VAR{layout.between}pt}
 %% endfor
 %% endif
 
 %% if education
 \heading{Education}
 %% for school in education
-\BLOCK{if not loop.first}\between\BLOCK{endif}
-\textbf{\VAR{school.degree or school.school}}\hfill\aside{\VAR{school.dates}}\par
-%% if school.degree and school.school
-\textit{\VAR{school.school}}\par
-%% endif
+\textbf{\VAR{school.degree}}\BLOCK{if school.school}, \VAR{school.school}\BLOCK{endif}
+\hfill \VAR{school.dates}\par
 %% if school.details
 \begin{itemize}
 %% for detail in school.details
@@ -111,12 +93,13 @@
 %% endfor
 \end{itemize}
 %% endif
+\vspace{\VAR{layout.between}pt}
 %% endfor
 %% endif
 
 %% for part in other
 \heading{\VAR{part.heading}}
-\VAR{part['items'] | join(", ")}\par
+\VAR{part['items'] | join(" · ")}\par
 %% endfor
 
 \end{document}

@@ -154,7 +154,8 @@ def stand_in(monkeypatch: pytest.MonkeyPatch, room: dict[str, int], overfull: fl
         tex = Path(command[-1])
         source = tex.read_text(encoding="utf-8")
         sources.append(source)
-        margin = re.search(r"margin=([\d.]+)in", source).group(1)  # type: ignore[union-attr]
+        size = re.search(r"\\documentclass\[(\d+)pt\]", source).group(1)  # type: ignore[union-attr]
+        margin = size + "/" + re.search(r"margin=([\d.]+)in", source).group(1)  # type: ignore[union-attr]
         items = source.count(r"\item ")
         pages = max(least, -(-items // room.get(margin, 4)))
         writer = PdfWriter()
@@ -174,21 +175,21 @@ def stand_in(monkeypatch: pytest.MonkeyPatch, room: dict[str, int], overfull: fl
 
 
 def test_one_that_fits_is_set_at_the_roomiest_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sources = stand_in(monkeypatch, {"0.75": 8})
+    sources = stand_in(monkeypatch, {"11/0.70": 8})
     made = fit(resume(job("Engineer", 6)), tmp_path, "jane", TEMPLATE)
     assert made.layout == LAYOUTS[0] and made.left_out == () and len(sources) == 1
     assert len(PdfReader(made.pdf).pages) == 1
 
 
 def test_one_over_a_page_is_set_tighter_until_it_fits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sources = stand_in(monkeypatch, {"0.75": 4, "0.70": 5, "0.60": 6, "0.55": 7})
+    sources = stand_in(monkeypatch, {"11/0.70": 4, "11/0.60": 5, "10/0.60": 7})
     made = fit(resume(job("Engineer", 7)), tmp_path, "jane", TEMPLATE)
-    assert made.layout == LAYOUTS[3] and made.left_out == () and len(sources) == 4
+    assert made.layout == LAYOUTS[2] and made.left_out == () and len(sources) == 3
     assert len(PdfReader(made.pdf).pages) == 1 and made.resume["experience"][0]["bullets"] == resume(job("Engineer", 7))["experience"][0]["bullets"]
 
 
 def test_at_the_tightest_the_least_relevant_lines_go_until_it_fits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sources = stand_in(monkeypatch, {"0.50": 8})
+    sources = stand_in(monkeypatch, {"10/0.50": 8})
     made = fit(resume(job("Lead", 6), job("Dev", 6)), tmp_path, "jane", TEMPLATE)
     assert len(PdfReader(made.pdf).pages) == 1 and made.layout == LAYOUTS[-1]
     kept = [len(entry["bullets"]) for entry in made.resume["experience"]]
@@ -199,20 +200,20 @@ def test_at_the_tightest_the_least_relevant_lines_go_until_it_fits(tmp_path: Pat
 
 def test_a_resume_that_can_never_fit_is_refused_not_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Two pages whatever is left out: once nothing more can go, it is refused.
-    sources = stand_in(monkeypatch, {"0.50": 2}, least=2)
+    sources = stand_in(monkeypatch, {"10/0.50": 2}, least=2)
     with pytest.raises(ConfigError, match="could not fit on one page"):
         fit(resume(*[job(f"Job {number}", 2) for number in range(4)]), tmp_path, "jane", TEMPLATE)
     assert all(f"Job {number}" in sources[-1] for number in range(4))
 
 
 def test_a_line_past_the_margin_is_refused_not_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    stand_in(monkeypatch, {"0.75": 8}, overfull=40.0)
+    stand_in(monkeypatch, {"11/0.70": 8}, overfull=40.0)
     with pytest.raises(ConfigError, match="past the page's margin"):
         fit(resume(job("Engineer", 2)), tmp_path, "jane", TEMPLATE)
 
 
 def test_a_line_just_over_the_margin_by_less_than_a_point_is_not_seen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    stand_in(monkeypatch, {"0.75": 8}, overfull=0.4)
+    stand_in(monkeypatch, {"11/0.70": 8}, overfull=0.4)
     assert fit(resume(job("Engineer", 2)), tmp_path, "jane", TEMPLATE).left_out == ()
 
 
