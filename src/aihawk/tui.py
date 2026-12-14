@@ -634,24 +634,26 @@ class AIHawk(App[None]):
         """The file an answer names: a file dragged into the window comes with quotes round its path."""
         return Path(answer.strip("\"' ")).expanduser()
 
-    async def score(self) -> None:
+    async def score(self, everything: bool = False) -> None:
         """Pages, PAGE jobs each, up to the one after the page shown, and a round of scored jobs no page holds yet in
         reserve: the decision model reads the next round while the person reads, so a page they turn to is there. A round takes it a few
         seconds; until the first jobs are on this computer, the line below counts the chunks coming. A round the AI service
         does not answer is asked again after a pause that grows, and after the last one the person is told how to ask."""
         async with self.scoring:
-            await self.read_rounds()
+            await self.read_rounds(everything)
 
-    async def read_rounds(self) -> None:
+    async def read_rounds(self, everything: bool = False) -> None:
         """The rounds themselves, one at a time. While the jobs still come every job found is read, the best first, and the
-        page shown is made again after each round; when they are all here, only as many as the pages need."""
+        page shown is made again after each round; when they are all here, only as many as the pages need. `everything`:
+        every job not read yet, as after a refresh that found new ones, which the jobs scored before would otherwise keep
+        off the pages until the person had turned past all of them."""
         session = self.session
         store = session.store
         failures = 0
         while True:
             self.make_pages()
             complete = session.library.complete()
-            if not store.with_status("new") or (complete and len(self.pages) >= self.page + 2 and len(self.spare()) >= AHEAD):
+            if not store.with_status("new") or (complete and not everything and len(self.pages) >= self.page + 2 and len(self.spare()) >= AHEAD):
                 break
             self.show_progress()
             await self.settle_rescoring()
@@ -1041,8 +1043,8 @@ class AIHawk(App[None]):
         before = {item.job.id for item in session.store.all()}
         try:
             await session.sync(self.chunks_came, lambda: None, self.bytes_came)
-            await session.find()
-            await self.score()
+            found = await session.find()
+            await self.score(everything=found > 0)
         except Stopped:
             return
         except (LibraryError, DatabaseError) as error:

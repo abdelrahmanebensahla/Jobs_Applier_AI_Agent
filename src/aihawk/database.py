@@ -19,7 +19,9 @@ import duckdb
 from aihawk.config import Arc, Filters, Form, Node, Plan
 from aihawk.library import Library
 
-# How many postings a search brings back to be scored. Past these, a title fits the search too little to be worth a look.
+# How many postings a search brings into the list at a time. Past these, a title fits the search too little to be worth a look.
+# Once the database is all here, it is how many *unseen* postings a search adds: the ones already in the list, applied to
+# or passed over, take no place among them, or a list of 600 seen jobs would hide every new one below them.
 RECALL = 600
 # What being in the person's own city is worth, against a node of the plan: about as much as a named skill.
 CITY_WEIGHT = 1.5
@@ -200,8 +202,9 @@ def _rank(score: float, posting: _Posting) -> tuple[float, bool, datetime]:
     return score, posting.posted is not None, posting.posted or datetime.min
 
 
-def search(library: Library, filters: Filters, max_age_days: int, limit: int = RECALL) -> list[Job]:
-    """The postings here that best fit the search, by their titles, the best first: none while nothing has come.
+def search(library: Library, filters: Filters, max_age_days: int, limit: int | None = RECALL) -> list[Job]:
+    """The postings here that best fit the search, by their titles, the best first: none while nothing has come. `limit`
+    None: every posting the search matches.
 
     The plan's nodes score a title by their best wording that it holds, weighted by how rare the wording is among the
     postings of this place: "Python" tells more than "Engineer". Arcs then scale the title, and the person's own city adds
