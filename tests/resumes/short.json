@@ -1,0 +1,43 @@
+{
+ "name": "Sam Rivera",
+ "headline": "Junior Data Analyst",
+ "contact": {
+  "email": "sam.rivera@example.com",
+  "phone": "(555) 010-2233",
+  "location": "Austin, TX",
+  "links": [
+   "github.com/samrivera"
+  ]
+ },
+ "summary": "Analyst who turns messy spreadsheets into clear weekly reports.",
+ "skills": [
+  "SQL",
+  "Excel",
+  "Python",
+  "Tableau"
+ ],
+ "experience": [
+  {
+   "title": "Data Analyst Intern",
+   "company": "Brightline Foods",
+   "location": "Austin, TX",
+   "dates": "Jun 2024 - Aug 2024",
+   "bullets": [
+    "Built a Tableau dashboard tracking weekly sales across 40 stores.",
+    "Cleaned and merged 3 years of order data in SQL."
+   ]
+  }
+ ],
+ "projects": [],
+ "education": [
+  {
+   "degree": "B.S. Statistics",
+   "school": "University of Texas at Austin",
+   "dates": "May 2025",
+   "details": [
+    "GPA 3.7"
+   ]
+  }
+ ],
+ "other": []
+}

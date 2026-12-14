@@ -29,7 +29,8 @@ from aihawk.preflight import Person, route
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
 from aihawk.quickfill import STRICT
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
-from aihawk.render import render_pdf, template_text
+from aihawk.render import fit as fit_page
+from aihawk.render import template_text
 from aihawk.replay import BOOK, FORM_FAULTS
 from aihawk.scoring import NOT_JUDGED, NotAnswering, basis, estimated_cost, fits, question, score
 from aihawk.signin import PROFILE_SKIPPED, Account, mailbox_reader
@@ -348,9 +349,10 @@ class Session:
             fit = judged if isinstance(judged, Fit) else None
         made = await tailor(self.client, self.config.model, self.config.decision_model, cv, base, job, fit, asked, log)
         name = safe_name(base.get("name") or "") or "resume"
-        pdf = await asyncio.to_thread(
-            render_pdf, made.resume, self.config.data_dir / "cvs" / "tailored" / safe_name(item.job.id), f"{name}-resume", template_text(self.workspace))
-        variant = Variant(made.resume, made.fit, made.drafts, made.refused, made.base, pdf, self.config.model)
+        # On one page, always: what is kept is the resume as the page shows it, with any line that had to go for it left out.
+        page = await asyncio.to_thread(
+            fit_page, made.resume, self.config.data_dir / "cvs" / "tailored" / safe_name(item.job.id), f"{name}-resume", template_text(self.workspace))
+        variant = Variant(page.resume, made.fit, made.drafts, made.refused, made.base, page.pdf, self.config.model)
         self.store.add_variant(item.job.id, variant)
         return variant
 

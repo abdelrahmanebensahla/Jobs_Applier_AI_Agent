@@ -1,15 +1,21 @@
 %# A plain one-column resume. Every \VAR{} is escaped for LaTeX before it is written: a template cannot print raw text.
-%# To use your own, put a resume.tex beside aihawk.yaml with the same slots: name, headline, contact, summary, skills,
-%# experience, projects, education and other.
-\documentclass[11pt]{article}
-\usepackage[margin=0.7in]{geometry}
+%# To use your own, put a resume.tex beside aihawk.yaml with the same slots: name, headline, contact (and contact_items,
+%# each a text and a url), summary, skills (and skill_groups, each a label and items), experience, projects (each with a
+%# stack), education and other. layout holds the type size, margin and spaces AIHawk tightens until the resume fits on one
+%# page: use it, and yours is tightened the same way.
+\documentclass[\VAR{layout.size}pt]{article}
+\usepackage[margin=\VAR{layout.margin}in]{geometry}
 \usepackage{fontspec}
 \usepackage[hidelinks]{hyperref}
 \usepackage{enumitem}
-\setlist[itemize]{leftmargin=1.2em, topsep=1pt, itemsep=0pt, parsep=0pt}
+\setlist[itemize]{leftmargin=1.2em, topsep=\VAR{layout.gap}pt, itemsep=0pt, parsep=0pt}
 \setlength{\parindent}{0pt}
 \pagestyle{empty}
-\newcommand{\heading}[1]{\vspace{8pt}{\large\bfseries #1}\par\vspace{1pt}\hrule\vspace{4pt}}
+%# Room to stretch a line's spaces rather than let a word run past the margin.
+\emergencystretch=2em
+\newcommand{\heading}[1]{\vspace{\VAR{layout.before_heading}pt}{\large\bfseries #1}\par\vspace{1pt}\hrule\vspace{\VAR{layout.after_heading}pt}}
+%# Between two contact details: a line may break there, and then shows no dot.
+\newcommand{\sep}{\discretionary{}{}{\hbox{ · }}}
 
 \begin{document}
 
@@ -17,17 +23,25 @@
 %% if headline
 \vspace{2pt}{\large \VAR{headline}}\par
 %% endif
+%% if contact_items
 \vspace{2pt}
-\VAR{contact_line}\par
+{\raggedright\exhyphenpenalty=0
+%% for item in contact_items
+\BLOCK{if not loop.first}\sep\BLOCK{endif}\mbox{\BLOCK{if item.url}\href{\VAR{item.url}}{\VAR{item.text}}\BLOCK{else}\VAR{item.text}\BLOCK{endif}}%
+%% endfor
+\par}
+%% endif
 
 %% if summary
 \heading{Summary}
 \VAR{summary}\par
 %% endif
 
-%% if skills
+%% if skill_groups
 \heading{Skills}
-\VAR{skills | join(", ")}\par
+%% for group in skill_groups
+\BLOCK{if group.label}\VAR{group.label}: \BLOCK{endif}\VAR{group['items'] | join(", ")}\par
+%% endfor
 %% endif
 
 %% if experience
@@ -45,7 +59,7 @@
 %% endfor
 \end{itemize}
 %% endif
-\vspace{3pt}
+\vspace{\VAR{layout.between}pt}
 %% endfor
 %% endif
 
@@ -53,14 +67,17 @@
 \heading{Projects}
 %% for project in projects
 \textbf{\VAR{project.name}}\par
-%% if project.bullets
+%% if project.stack or project.bullets
 \begin{itemize}
+%% if project.stack
+  \item \VAR{project.stack}
+%% endif
 %% for bullet in project.bullets
   \item \VAR{bullet}
 %% endfor
 \end{itemize}
 %% endif
-\vspace{3pt}
+\vspace{\VAR{layout.between}pt}
 %% endfor
 %% endif
 
@@ -76,15 +93,13 @@
 %% endfor
 \end{itemize}
 %% endif
-\vspace{3pt}
+\vspace{\VAR{layout.between}pt}
 %% endfor
 %% endif
 
 %% for part in other
-%% if part['items']
 \heading{\VAR{part.heading}}
 \VAR{part['items'] | join(" · ")}\par
-%% endif
 %% endfor
 
 \end{document}
