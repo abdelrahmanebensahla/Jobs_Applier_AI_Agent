@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pypdf import PdfWriter
 
 from aihawk import render
 from aihawk.config import ConfigError
@@ -221,7 +222,7 @@ def test_every_value_is_escaped_so_no_text_runs_a_command() -> None:
     source = latex(draft(summary=r"\write18{rm -rf ~}", experience=bullets("[Led] the team")), template_text(Path("/nowhere")))
     assert r"\write18" not in source and r"\textbackslash{}write18" in source
     assert r"\item {[}Led{]} the team" in source
-    assert "{\\LARGE\\bfseries Jane Doe}" in source and r"\textbf{Backend Engineer}, Acme" in source
+    assert r"\selectfont\bfseries\color{accent}Jane Doe}" in source and r"\textbf{Backend Engineer}" in source and r"\textit{Acme}" in source
 
 
 def test_a_template_beside_the_settings_is_used_and_a_broken_one_is_said(tmp_path: Path) -> None:
@@ -243,11 +244,14 @@ def fake_tectonic(monkeypatch: pytest.MonkeyPatch, works: bool = True) -> list[l
     def run(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
         calls.append(command)
         if works:
-            Path(command[-1]).with_suffix(".pdf").write_bytes(b"%PDF-1.7")
+            writer = PdfWriter()
+            writer.add_blank_page(612, 792)
+            writer.write(Path(command[-1]).with_suffix(".pdf"))
             return subprocess.CompletedProcess(command, 0, "", "")
         return subprocess.CompletedProcess(command, 1, "", "error: Undefined control sequence.\nerror: halted")
 
-    monkeypatch.setattr(render.shutil, "which", lambda name: "/usr/bin/tectonic")
+    # Not shutil.which itself: pypdf looks for its own programs with it.
+    monkeypatch.setattr(render, "tectonic", lambda: "/usr/bin/tectonic")
     monkeypatch.setattr(render.subprocess, "run", run)
     return calls
 

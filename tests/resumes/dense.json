@@ -1,0 +1,145 @@
+{
+ "name": "Alexandra Konstantinidou-Whitfield",
+ "headline": "Principal Platform Engineer and Engineering Manager",
+ "contact": {
+  "email": "priya.natarajan@example.com",
+  "phone": "+1 (555) 014-7788",
+  "location": "Seattle, WA",
+  "links": [
+   "linkedin.com/in/priya-natarajan-engineering",
+   "github.com/priyanatarajan",
+   "priyanatarajan.dev"
+  ]
+ },
+ "summary": "Backend engineer with 8 years building payment and data platforms in Go, Python and PostgreSQL. Known for turning fragile systems into boring, reliable ones and for growing the engineers around her.",
+ "skills": [
+  "Languages: Go",
+  "Python",
+  "TypeScript",
+  "SQL",
+  "Infrastructure: Kubernetes",
+  "Terraform",
+  "AWS",
+  "GCP",
+  "Docker",
+  "Data: PostgreSQL",
+  "Kafka",
+  "Redis",
+  "BigQuery",
+  "dbt"
+ ],
+ "experience": [
+  {
+   "title": "Principal Platform Engineer",
+   "company": "Northwind Payments",
+   "location": "Seattle, WA",
+   "dates": "Mar 2021 - Present",
+   "bullets": [
+    "Led the migration of a monolithic billing service to 14 event-driven services on Kubernetes, cutting p99 latency from 1.8s to 240ms and infrastructure cost by 31% across three regions.",
+    "Designed the PostgreSQL schema and partitioning strategy for a ledger holding 2.3 billion rows, with nightly reconciliation jobs that flag mismatches within 15 minutes of close.",
+    "Mentored 6 engineers through promotion cycles, ran the weekly architecture review, and wrote the on-call runbook adopted by four teams.",
+    "Built the internal feature-flag platform (Go, Redis, React) used by 120 engineers to ship 400+ guarded releases per quarter with instant rollback.",
+    "Reduced CI time from 42 to 9 minutes by sharding test suites, caching Docker layers, and removing 1,100 redundant integration tests after a coverage audit.",
+    "Partnered with product and finance to define pricing experiments; the winning variant raised annual contract value by 12% without hurting conversion.",
+    "Owned incident response for payments; drove the error budget policy that took monthly availability from 99.5% to 99.95% over two quarters.",
+    "Wrote the data contracts and schema registry rules that stopped breaking changes from reaching 30 downstream consumers."
+   ]
+  },
+  {
+   "title": "Staff Engineer, Data Platform",
+   "company": "Contoso Analytics",
+   "location": "Remote",
+   "dates": "Jan 2018 - Feb 2021",
+   "bullets": [
+    "Led the migration of a monolithic billing service to 14 event-driven services on Kubernetes, cutting p99 latency from 1.8s to 240ms and infrastructure cost by 31% across three regions.",
+    "Designed the PostgreSQL schema and partitioning strategy for a ledger holding 2.3 billion rows, with nightly reconciliation jobs that flag mismatches within 15 minutes of close.",
+    "Mentored 6 engineers through promotion cycles, ran the weekly architecture review, and wrote the on-call runbook adopted by four teams.",
+    "Built the internal feature-flag platform (Go, Redis, React) used by 120 engineers to ship 400+ guarded releases per quarter with instant rollback.",
+    "Reduced CI time from 42 to 9 minutes by sharding test suites, caching Docker layers, and removing 1,100 redundant integration tests after a coverage audit.",
+    "Partnered with product and finance to define pricing experiments; the winning variant raised annual contract value by 12% without hurting conversion.",
+    "Owned incident response for payments; drove the error budget policy that took monthly availability from 99.5% to 99.95% over two quarters."
+   ]
+  },
+  {
+   "title": "Senior Software Engineer",
+   "company": "Fabrikam Retail",
+   "location": "Portland, OR",
+   "dates": "Jul 2015 - Dec 2017",
+   "bullets": [
+    "Led the migration of a monolithic billing service to 14 event-driven services on Kubernetes, cutting p99 latency from 1.8s to 240ms and infrastructure cost by 31% across three regions.",
+    "Designed the PostgreSQL schema and partitioning strategy for a ledger holding 2.3 billion rows, with nightly reconciliation jobs that flag mismatches within 15 minutes of close.",
+    "Mentored 6 engineers through promotion cycles, ran the weekly architecture review, and wrote the on-call runbook adopted by four teams.",
+    "Built the internal feature-flag platform (Go, Redis, React) used by 120 engineers to ship 400+ guarded releases per quarter with instant rollback.",
+    "Reduced CI time from 42 to 9 minutes by sharding test suites, caching Docker layers, and removing 1,100 redundant integration tests after a coverage audit.",
+    "Partnered with product and finance to define pricing experiments; the winning variant raised annual contract value by 12% without hurting conversion."
+   ]
+  },
+  {
+   "title": "Software Engineer",
+   "company": "Tailspin Toys",
+   "location": "San Francisco, CA",
+   "dates": "Jun 2012 - Jun 2015",
+   "bullets": [
+    "Led the migration of a monolithic billing service to 14 event-driven services on Kubernetes, cutting p99 latency from 1.8s to 240ms and infrastructure cost by 31% across three regions.",
+    "Designed the PostgreSQL schema and partitioning strategy for a ledger holding 2.3 billion rows, with nightly reconciliation jobs that flag mismatches within 15 minutes of close.",
+    "Mentored 6 engineers through promotion cycles, ran the weekly architecture review, and wrote the on-call runbook adopted by four teams.",
+    "Built the internal feature-flag platform (Go, Redis, React) used by 120 engineers to ship 400+ guarded releases per quarter with instant rollback.",
+    "Reduced CI time from 42 to 9 minutes by sharding test suites, caching Docker layers, and removing 1,100 redundant integration tests after a coverage audit."
+   ]
+  }
+ ],
+ "projects": [
+  {
+   "name": "pgshard, an open-source PostgreSQL rebalancer",
+   "bullets": [
+    "Go, PostgreSQL, gRPC, Prometheus",
+    "Moves hot partitions between nodes with zero downtime; 1.4k GitHub stars and used in production at 5 companies.",
+    "Wrote the consistency test harness that replays 10 million production-shaped writes against every release."
+   ]
+  },
+  {
+   "name": "Ledger lint",
+   "bullets": [
+    "Static checks for double-entry bookkeeping code paths, adopted by two fintech teams.",
+    "Catches sign errors and unbalanced journal entries at review time."
+   ]
+  }
+ ],
+ "education": [
+  {
+   "degree": "M.S. Computer Science",
+   "school": "Stanford University",
+   "dates": "2012",
+   "details": [
+    "Thesis on consistent hashing under skewed load",
+    "Teaching assistant for CS 244, Advanced Networking"
+   ]
+  },
+  {
+   "degree": "B.S. Computer Engineering",
+   "school": "Georgia Institute of Technology",
+   "dates": "2010",
+   "details": [
+    "Highest honors"
+   ]
+  }
+ ],
+ "other": [
+  {
+   "heading": "Certifications",
+   "items": [
+    "AWS Solutions Architect Professional",
+    "Certified Kubernetes Administrator",
+    "Google Cloud Professional Data Engineer"
+   ]
+  },
+  {
+   "heading": "Talks",
+   "items": [
+    "Boring Payments, Strange Loop 2023",
+    "Partition Everything, PGConf 2022",
+    "Error Budgets That Work, SREcon 2021"
+   ]
+  }
+ ]
+}

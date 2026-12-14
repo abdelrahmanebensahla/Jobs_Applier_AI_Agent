@@ -164,6 +164,8 @@ def new_claims(base: dict[str, Any], draft: dict[str, Any], cv: str, missing: tu
         given = {_key(entry, names) for entry in draft.get(part, [])}
         claims += [f"a {what} the CV does not list, or changed: {' · '.join(filter(None, key))}" for key in sorted(given - kept)]
         claims += [f"a {what} was left out: {' · '.join(filter(None, key))}" for key in sorted(kept - given)]
+        listed = [_key(entry, names) for entry in draft.get(part, [])]
+        claims += [f"a {what} was listed twice: {' · '.join(filter(None, key))}" for key in sorted({key for key in listed if listed.count(key) > 1})]
     base_projects = {_normal(entry.get("name", "")) for entry in base.get("projects", [])}
     claims += [f"a project the CV does not list: {entry.get('name', '')}" for entry in draft.get("projects", []) if _normal(entry.get("name", "")) not in base_projects]
     claims += [f"the skill {skill!r}, which the CV does not state" for skill in draft.get("skills", []) if not stated(skill, source)]
