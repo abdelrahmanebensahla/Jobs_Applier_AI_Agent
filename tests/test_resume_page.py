@@ -145,7 +145,7 @@ def test_the_last_lines_of_the_longest_lists_go_first_and_jobs_and_schools_stay(
 # The check after each typesetting, with a stand-in for tectonic.
 
 
-def stand_in(monkeypatch: pytest.MonkeyPatch, room: dict[str, int], overfull: float = 0.0) -> list[str]:
+def stand_in(monkeypatch: pytest.MonkeyPatch, room: dict[str, int], overfull: float = 0.0, least: int = 1) -> list[str]:
     """A tectonic that makes as many pages as the bullets need, `room` saying how many fit on a page at each margin, and logs
     what the real one logs. Each source it was given is kept."""
     sources: list[str] = []
@@ -156,7 +156,7 @@ def stand_in(monkeypatch: pytest.MonkeyPatch, room: dict[str, int], overfull: fl
         sources.append(source)
         margin = re.search(r"margin=([\d.]+)in", source).group(1)  # type: ignore[union-attr]
         items = source.count(r"\item ")
-        pages = max(1, -(-items // room.get(margin, 4)))
+        pages = max(least, -(-items // room.get(margin, 4)))
         writer = PdfWriter()
         for _ in range(pages):
             writer.add_blank_page(612, 792)
@@ -198,9 +198,11 @@ def test_at_the_tightest_the_least_relevant_lines_go_until_it_fits(tmp_path: Pat
 
 
 def test_a_resume_that_can_never_fit_is_refused_not_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    stand_in(monkeypatch, {"0.50": 2})
+    # Two pages whatever is left out: once nothing more can go, it is refused.
+    sources = stand_in(monkeypatch, {"0.50": 2}, least=2)
     with pytest.raises(ConfigError, match="could not fit on one page"):
-        fit(resume(*[job(f"Job {number}", 1) for number in range(8)]), tmp_path, "jane", TEMPLATE)
+        fit(resume(*[job(f"Job {number}", 2) for number in range(4)]), tmp_path, "jane", TEMPLATE)
+    assert all(f"Job {number}" in sources[-1] for number in range(4))
 
 
 def test_a_line_past_the_margin_is_refused_not_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

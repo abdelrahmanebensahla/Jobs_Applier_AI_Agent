@@ -222,7 +222,7 @@ def test_every_value_is_escaped_so_no_text_runs_a_command() -> None:
     source = latex(draft(summary=r"\write18{rm -rf ~}", experience=bullets("[Led] the team")), template_text(Path("/nowhere")))
     assert r"\write18" not in source and r"\textbackslash{}write18" in source
     assert r"\item {[}Led{]} the team" in source
-    assert r"\selectfont\bfseries\color{accent}Jane Doe}" in source and r"\textbf{Backend Engineer}" in source and r"\textit{Acme}" in source
+    assert r"\selectfont\bfseries Jane Doe}" in source and r"\textbf{Backend Engineer}" in source and r"\textit{Acme}" in source
 
 
 def test_a_template_beside_the_settings_is_used_and_a_broken_one_is_said(tmp_path: Path) -> None:

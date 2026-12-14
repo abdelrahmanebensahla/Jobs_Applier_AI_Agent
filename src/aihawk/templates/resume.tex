@@ -26,27 +26,27 @@
 \newcommand{\heading}[1]{\vspace{\VAR{layout.before_heading}pt}{\fontsize{\VAR{layout.heading}pt}{\VAR{layout.heading}pt}\selectfont\bfseries\color{accent}\MakeUppercase{#1}}\par\vspace{2pt}{\color{accent!60}\hrule height 0.6pt}\vspace{\VAR{layout.after_heading}pt}}
 \newcommand{\between}{\vspace{\VAR{layout.between}pt}}
 \newcommand{\aside}[1]{{\fontsize{\VAR{layout.small}pt}{\VAR{layout.lead}pt}\selectfont\color{quiet}#1}}
-\newcommand{\sep}{\discretionary{}{}{\hbox{\enspace{\color{quiet}|}\enspace}}}
+\newcommand{\sep}{\discretionary{}{}{\hbox{\enspace\textperiodcentered\enspace}}}
 
 \begin{document}
 \body
 
-\begin{center}
+{%
 %# The contact line breaks only between its items, at a \sep.
 \exhyphenpenalty=0
-{\fontsize{\VAR{layout.name}pt}{\VAR{layout.name_lead}pt}\selectfont\bfseries\color{accent}\VAR{name}}\par
+{\fontsize{\VAR{layout.name}pt}{\VAR{layout.name_lead}pt}\selectfont\bfseries \VAR{name}}\par
 %% if headline
-\vspace{1pt}{\fontsize{\VAR{layout.headline}pt}{\VAR{layout.lead}pt}\selectfont \VAR{headline}}\par
+\vspace{2pt}{\fontsize{\VAR{layout.headline}pt}{\VAR{layout.lead}pt}\selectfont \VAR{headline}}\par
 %% endif
 %% if contact_items
-\vspace{2pt}\aside{%
+\vspace{2pt}%
 %% for item in contact_items
 \BLOCK{if not loop.first}\sep\BLOCK{endif}\mbox{\BLOCK{if item.url}\href{\VAR{item.url}}{\VAR{item.text}}\BLOCK{else}\VAR{item.text}\BLOCK{endif}}%
 %% endfor
-}\par
+\par
 %% endif
-\end{center}
-\vspace{-6pt}
+}
+\vspace{0pt}
 
 %% if summary
 \heading{Summary}

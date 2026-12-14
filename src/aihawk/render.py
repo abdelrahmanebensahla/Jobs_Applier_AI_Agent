@@ -426,7 +426,7 @@ def _lines_over(made: Check) -> int:
     """About how many lines the page is over by."""
     if not made.lead or not made.goal:
         return 1
-    over = (made.pages - 2) * made.goal + made.used if made.pages > 1 else 0.0
+    over = (made.pages - 2) * made.goal + min(made.used, made.goal) if made.pages > 1 else 0.0
     return max(1, math.ceil(over / made.lead) + 1)
 
 
@@ -478,16 +478,19 @@ def fit(resume: dict[str, Any], folder: Path, name: str, template: str, layouts:
                 f"{TEMPLATE_FILE} if you use your own, or shorten the longest word or link in your CV."
             )
         # About as many lines as the page is over by go, then it is typeset again.
-        need, start = _lines_over(made), _lines(resume, made)
+        need, start, cuts = _lines_over(made), _lines(resume, made), len(left_out)
         while start - _lines(resume, made) < need:
             before.append(copy.deepcopy(resume))
             gone = cut(resume)
             if gone is None:
-                raise ConfigError(
-                    "Your resume could not fit on one page, even set tight with the least relevant lines left out. Shorten "
-                    f"your CV (fewer jobs or shorter bullets), or put a {TEMPLATE_FILE} of your own beside your settings."
-                )
+                before.pop()
+                break
             left_out.append(gone)
+        if len(left_out) == cuts:
+            raise ConfigError(
+                "Your resume could not fit on one page, even set tight with the least relevant lines left out. Shorten "
+                f"your CV (fewer jobs or shorter bullets), or put a {TEMPLATE_FILE} of your own beside your settings."
+            )
         pdf = typeset(measured(latex(resume, template, layouts[-1])), folder, name)
         made = check(pdf)
     # What was left out is a guess from line counts: once, as many of the last lines out as the room left seems to hold come back.
