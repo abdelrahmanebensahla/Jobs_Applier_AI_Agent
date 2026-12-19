@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from aihawk.database import Job, posting_keys
 from aihawk.known import Learned, words
@@ -174,6 +175,52 @@ CREATE TABLE IF NOT EXISTS learned_scripts (
 """
 # A replayed script set aside after this many failures in a row.
 DEMOTED_AT = 2
+
+# What the system learns from the forms that did not go through (improve.py): a trace of each, scrubbed of the person's details;
+# short lessons per site, scored by how the forms that carried them went; and which way of filling worked on each kind of
+# field, by its markup (quickfill.RecipeBook), shared by every site that draws that field the same way.
+TRACES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS form_traces (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    site TEXT NOT NULL,
+    vendor TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    cause TEXT NOT NULL,
+    steps INTEGER NOT NULL,
+    body TEXT NOT NULL
+)
+"""
+NOTES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS site_notes (
+    id INTEGER PRIMARY KEY,
+    site TEXT NOT NULL,
+    note TEXT NOT NULL,
+    norm TEXT NOT NULL,
+    helped INTEGER NOT NULL DEFAULT 0,
+    hurt INTEGER NOT NULL DEFAULT 0,
+    dropped INTEGER NOT NULL DEFAULT 0,
+    at TEXT NOT NULL
+)
+"""
+RECIPES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS widget_recipes (
+    sig TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    strategy TEXT NOT NULL,
+    successes INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    updated TEXT NOT NULL,
+    PRIMARY KEY (sig, kind, strategy)
+)
+"""
+# The most traces kept for one site: the latest.
+TRACES_KEPT = 50
+# The most lessons one site's forms carry at once, and the failures that drop one that has not helped more than it hurt.
+NOTES_USED = 5
+NOTE_DROPPED_AT = 3
 
 # What the model answered on a form, kept to answer the same question again without it (known.py). A row is pending (kept = 0)
 # from the moment the form is filled until its application ends: kept when it was sent, dropped otherwise.
@@ -361,6 +408,11 @@ class Store:
         self._db.execute(OUTREACH_SCHEMA)
         self._db.execute(LEARNED_SCHEMA)
         self._db.execute(SCRIPTS_SCHEMA)
+        self._db.execute(TRACES_SCHEMA)
+        self._db.execute(NOTES_SCHEMA)
+        self._db.execute(RECIPES_SCHEMA)
+        # The lessons each application running now carried, by its job: scored with its outcome (settle_notes).
+        self._noted: dict[str, list[int]] = {}
         # The script replayed on each application running now, by its job: settled with its outcome (settle_scripts).
         self._replayed: dict[str, int] = {}
         # The applications whose replayed script is another site's: what they learn is kept for their own site beside it.
@@ -721,7 +773,8 @@ class Store:
             " ORDER BY successes DESC, id DESC",
             (site, kind),
         ).fetchall()
-        return self._scripts(rows)
+        # A script of a whole form before one of the pages a form got through before it failed (Script.partial).
+        return sorted(self._scripts(rows), key=lambda script: script.partial)
 
     @staticmethod
     def _scripts(rows: list[sqlite3.Row]) -> list[Script]:
@@ -741,7 +794,7 @@ class Store:
             " AND (? = '' OR family = ?) ORDER BY successes DESC, id DESC LIMIT ?",
             (kind, family, family, self.LIKE_MOST),
         ).fetchall()
-        return self._scripts(rows)
+        return sorted(self._scripts(rows), key=lambda script: script.partial)
 
     def keep_script(self, job_id: str, script: Script) -> None:
         """A form's script, or its way in's, pending until its application ends; the latest one, when the form was made ready again."""
@@ -815,6 +868,8 @@ class Store:
                 else:
                     self._db.execute("UPDATE learned_scripts SET kept = 1, successes = 1, updated = ? WHERE id = ?", (_now(), pending["id"]))
                     what = "kept"
+                # The pages a failed form got through, kept for this first page, give way to the whole form.
+                self.drop_partials(pending["site"], pending["shape"])
             elif used is not None:
                 self._db.execute("UPDATE learned_scripts SET successes = successes + 1, failures = 0, updated = ? WHERE id = ?", (_now(), used))
                 what = "improved"
@@ -936,3 +991,166 @@ class Store:
             (proof.at or None, proof.url, proof.verdict, proof.evidence, proof.text, proof.screenshot, job_id),
         )
         self._db.commit()
+
+    # What forms that did not go through teach (improve.py).
+    def keep_partial(self, script: Script) -> str:
+        """The pages a form got through before it failed, kept at once as the site's partial script (Script.partial): the next
+        form there is filled through them with no model, and the agent starts where this one stopped. It takes the place of
+        the site's partial script with the same first page when it goes further; one that goes no further is not kept. A site
+        with a whole script of that first page keeps that. What happened: kept, improved or nothing."""
+        rows = self._db.execute(
+            "SELECT id, site, body, successes, failures, kind, family FROM learned_scripts WHERE site = ? AND shape = ? AND kind = 'form' AND kept = 1",
+            (script.site, script.shape),
+        ).fetchall()
+        same = self._scripts(rows)
+        if any(not old.partial for old in same):
+            return ""
+        for old in same:
+            if len(old.pages) >= len(script.pages):
+                return ""
+            self._db.execute(
+                "UPDATE learned_scripts SET body = ?, failures = 0, demoted = 0, updated = ? WHERE id = ?", (script.to_json(), _now(), old.id)
+            )
+            self._db.commit()
+            return "improved"
+        self._db.execute(
+            "INSERT INTO learned_scripts (site, shape, body, job_id, kept, updated, kind, family) VALUES (?, ?, ?, '', 1, ?, 'form', ?)",
+            (script.site, script.shape, script.to_json(), _now(), script.family),
+        )
+        self._db.commit()
+        return "kept"
+
+    def drop_partials(self, site: str, shape: str) -> None:
+        """A site's partial scripts of a first page, gone once a whole form of it was kept."""
+        for row in self._db.execute("SELECT id, site, body, successes, failures, kind, family FROM learned_scripts WHERE site = ? AND shape = ? AND kind = 'form'", (site, shape)).fetchall():
+            for script in self._scripts([row]):
+                if script.partial:
+                    self._db.execute("DELETE FROM learned_scripts WHERE id = ?", (script.id,))
+        self._db.commit()
+
+    def add_trace(self, job_id: str, site: str, vendor: str, status: str, reason: str, cause: str, steps: int, body: dict[str, Any]) -> int:
+        """A form that did not go through, as improve.trace_of made it; the site's oldest past TRACES_KEPT go. Its id."""
+        cursor = self._db.execute(
+            "INSERT INTO form_traces (at, job_id, site, vendor, status, reason, cause, steps, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (_now(), job_id, site, vendor, status, reason or "", cause, steps, json.dumps(body, ensure_ascii=False)),
+        )
+        self._db.execute(
+            "DELETE FROM form_traces WHERE site = ? AND id NOT IN (SELECT id FROM form_traces WHERE site = ? ORDER BY id DESC LIMIT ?)",
+            (site, site, TRACES_KEPT),
+        )
+        self._db.commit()
+        return int(cursor.lastrowid or 0)
+
+    def traces(self, since: str = "", site: str = "", limit: int = 500) -> list[dict[str, Any]]:
+        """The traces kept, the latest first: since a time, of one site."""
+        rows = self._db.execute(
+            "SELECT id, at, job_id, site, vendor, status, reason, cause, steps, body FROM form_traces WHERE at >= ? AND (? = '' OR site = ?)"
+            " ORDER BY id DESC LIMIT ?",
+            (since, site, site, limit),
+        ).fetchall()
+        out = []
+        for row in rows:
+            entry = dict(row)
+            try:
+                entry["body"] = json.loads(row["body"])
+            except ValueError:
+                entry["body"] = {}
+            out.append(entry)
+        return out
+
+    def forget_site(self, site: str) -> int:
+        """Everything learned about a site wiped: its scripts, lessons and traces. How many rows went."""
+        gone = 0
+        for sql in (
+            "DELETE FROM learned_scripts WHERE site = ?",
+            "DELETE FROM site_notes WHERE site = ?",
+            "DELETE FROM form_traces WHERE site = ? OR vendor = ?",
+        ):
+            gone += self._db.execute(sql, (site, site) if sql.count("?") == 2 else (site,)).rowcount
+        self._db.commit()
+        return gone
+
+    def add_notes(self, site: str, notes: list[str]) -> int:
+        """Lessons for a site's forms, those not already kept; how many were new."""
+        added = 0
+        for note in notes:
+            norm = words(note)
+            if not norm or self._db.execute("SELECT 1 FROM site_notes WHERE site = ? AND norm = ?", (site, norm)).fetchone():
+                continue
+            self._db.execute("INSERT INTO site_notes (site, note, norm, at) VALUES (?, ?, ?, ?)", (site, note, norm, _now()))
+            added += 1
+        self._db.commit()
+        return added
+
+    def notes(self, site: str, limit: int = NOTES_USED) -> list[tuple[int, str]]:
+        """A site's lessons not dropped, those that helped most first, then the newest."""
+        rows = self._db.execute(
+            "SELECT id, note FROM site_notes WHERE site = ? AND dropped = 0 ORDER BY (helped - hurt) DESC, id DESC LIMIT ?", (site, limit)
+        ).fetchall()
+        return [(row["id"], row["note"]) for row in rows]
+
+    def used_notes(self, job_id: str, ids: list[int]) -> None:
+        """That the form of `job_id` carried these lessons."""
+        if ids:
+            self._noted[job_id] = list(ids)
+
+    def settle_notes(self, job_id: str, sent: bool, form_fault: bool = False) -> int:
+        """The lessons a form carried, scored with how it went: sent, each helped; the form went wrong, each hurt, and one that has
+        hurt NOTE_DROPPED_AT times and more than it helped is dropped. How many were dropped."""
+        ids = self._noted.pop(job_id, [])
+        if not ids or not (sent or form_fault):
+            return 0
+        marks = ",".join("?" * len(ids))
+        if sent:
+            self._db.execute(f"UPDATE site_notes SET helped = helped + 1 WHERE id IN ({marks})", ids)
+            self._db.commit()
+            return 0
+        self._db.execute(f"UPDATE site_notes SET hurt = hurt + 1 WHERE id IN ({marks})", ids)
+        cursor = self._db.execute(f"UPDATE site_notes SET dropped = 1 WHERE id IN ({marks}) AND hurt >= ? AND hurt > helped", [*ids, NOTE_DROPPED_AT])
+        self._db.commit()
+        return cursor.rowcount
+
+    def recipe(self, sig: str, kind: str) -> str:
+        """The way of filling that worked most on fields of this markup, while it has worked more than it failed; "" when none has."""
+        row = self._db.execute(
+            "SELECT strategy FROM widget_recipes WHERE sig = ? AND kind = ? AND successes > failures ORDER BY successes - failures DESC LIMIT 1",
+            (sig, kind),
+        ).fetchone()
+        return row["strategy"] if row else ""
+
+    def recipe_went(self, sig: str, kind: str, strategy: str, worked: bool) -> None:
+        """How a way of filling went on a field of this markup."""
+        self._db.execute(
+            "INSERT INTO widget_recipes (sig, kind, strategy, successes, failures, updated) VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (sig, kind, strategy) DO UPDATE SET successes = successes + excluded.successes,"
+            " failures = failures + excluded.failures, updated = excluded.updated",
+            (sig, kind, strategy, int(worked), int(not worked), _now()),
+        )
+        self._db.commit()
+
+    def learned_counts(self) -> dict[str, dict[str, int]]:
+        """What is learned, by site: whole scripts, partial ones, lessons in use, traces."""
+        out: dict[str, dict[str, int]] = {}
+        for row in self._db.execute("SELECT site, body, successes, failures, kind, family, id FROM learned_scripts WHERE kept = 1 AND demoted = 0 AND kind = 'form'"):
+            for script in self._scripts([row]):
+                entry = out.setdefault(script.site, {"scripts": 0, "partial": 0, "notes": 0, "traces": 0})
+                entry["partial" if script.partial else "scripts"] += 1
+        for row in self._db.execute("SELECT site, COUNT(*) AS n FROM site_notes WHERE dropped = 0 GROUP BY site"):
+            out.setdefault(row["site"], {"scripts": 0, "partial": 0, "notes": 0, "traces": 0})["notes"] = row["n"]
+        for row in self._db.execute("SELECT site, COUNT(*) AS n FROM form_traces GROUP BY site"):
+            out.setdefault(row["site"], {"scripts": 0, "partial": 0, "notes": 0, "traces": 0})["traces"] = row["n"]
+        return out
+
+    def recipe_count(self) -> int:
+        """How many kinds of field have a way of filling that works."""
+        return int(self._db.execute("SELECT COUNT(DISTINCT sig || kind) FROM widget_recipes WHERE successes > failures").fetchone()[0])
+
+    def outcomes_by_vendor(self, since: str = "") -> list[dict[str, Any]]:
+        """Each vendor's applications since a time: how many, how many sent, turns and tokens on average."""
+        rows = self._db.execute(
+            "SELECT vendor, COUNT(*) AS tried, SUM(status IN ('submitted', 'unconfirmed')) AS sent, AVG(steps) AS steps, AVG(tokens_in) AS tokens,"
+            " AVG(cost) AS cost FROM application_costs WHERE at >= ? AND reason != 'dry_run' GROUP BY vendor ORDER BY tried DESC",
+            (since,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+

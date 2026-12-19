@@ -17,12 +17,22 @@ from aihawk.plugins import PluginError
 @click.command()
 @click.version_option(__version__)
 @click.option("--usage", is_flag=True, help="Print the tokens and the cost of the model calls so far, and exit.")
+@click.option("--failures", is_flag=True, help="Print the forms that were not sent, by site and cause, and exit.")
+@click.option("--bench", is_flag=True, help="Print how each vendor's forms go (sent rate, turns, tokens) and what is learned, and exit.")
+@click.option("--improve", is_flag=True, help="Rank the week's failures and write a fix brief for a coding agent for the top ones, and exit.")
+@click.option("--forget", "forget_site", metavar="SITE", help="Wipe what was learned for a site or vendor (scripts, lessons, traces), and exit.")
 @click.option("--record", "record_url", metavar="URL", help="Open URL in the browser and save each page as you fill the form yourself (no AI). Stop before Submit.")
 @click.argument("resume", required=False, type=click.Path(exists=True, dir_okay=False, path_type=Path))
-def main(resume: Path | None, usage: bool, record_url: str | None) -> None:
+def main(
+    resume: Path | None, usage: bool, record_url: str | None, failures: bool = False, bench: bool = False, improve: bool = False,
+    forget_site: str | None = None,
+) -> None:
     """Give it your resume, get the jobs that fit, select them and apply."""
     if record_url:
         _record(record_url)
+        return
+    if failures or bench or improve or forget_site:
+        _learning(failures, bench, improve, forget_site)
         return
     if usage:
         from aihawk.config import load_config
@@ -39,6 +49,27 @@ def main(resume: Path | None, usage: bool, record_url: str | None) -> None:
     from aihawk.tui import AIHawk
 
     AIHawk(default_home().resolve(), resume.resolve() if resume else None).run()
+
+
+def _learning(failures: bool, bench: bool, improve: bool, forget_site: str | None) -> None:
+    """What the system has learned from its forms, printed (aihawk.improve)."""
+    from aihawk import improve as learn
+    from aihawk.config import load_config
+    from aihawk.store import Store
+
+    config = load_config(default_home().resolve())
+    store = Store(config.store_file)
+    try:
+        if forget_site:
+            click.echo(f"{store.forget_site(forget_site)} learned rows for {forget_site} wiped.")
+        if failures:
+            click.echo(learn.failures(store))
+        if bench:
+            click.echo(learn.scorecard(store))
+        if improve:
+            click.echo(learn.improve(store, config.data_dir / "improve"))
+    finally:
+        store.close()
 
 
 def _record(url: str) -> None:

@@ -16,7 +16,7 @@ import os
 import re
 import sys
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
@@ -38,12 +38,28 @@ from aihawk.database import Job
 from aihawk.drivers import Driver, driver_for
 from aihawk.form_tools import form_tools
 from aihawk.form_tools import page_rules as form_page_rules
+from aihawk.improve import NO_TRACE, TRACE_CALLS, cause_of, trace_of
 from aihawk.known import MEMORY, Known, answers_from
 from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
 from aihawk.quickfill import QUICK_VENDORS, STRICT, SURE_VENDORS, Filled, quick_fill, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
-from aihawk.replay import ACTIONS, BOOK, CREATE, SIGN_IN, Book, Recorder, Secrets, family_of, fields_now, find_script, learned_from, replay, went_in
+from aihawk.replay import (
+    ACTIONS,
+    BOOK,
+    CREATE,
+    FORM_FAULTS,
+    SIGN_IN,
+    Book,
+    Recorder,
+    Secrets,
+    family_of,
+    fields_now,
+    find_script,
+    learned_from,
+    replay,
+    went_in,
+)
 from aihawk.signin import Account, CodeReader, MailboxSignedOut, SignIn, is_workday, workday
 from aihawk.store import Proof, safe_name
 from aihawk.telemetry import vendor_of
@@ -124,6 +140,8 @@ def why_not_sent(reason: str) -> str:
 MAIL_NOT_SIGNED_IN = "The mailbox is not signed in."
 # Set in the environment, every step the model takes on a page is written to data/trace.log; a dry run always is.
 TRACE_ENV = "AIHAWK_TRACE"
+# Calls that only read the page, left out of a failed form's trace (improve.py): the code makes many of them on every page.
+QUIET_CALLS = frozenset({"browser_evaluate"})
 # The mailboxes a code can be read from: where each opens, and the host a signed-in one stays on (its sign-in page is elsewhere).
 MAILBOXES = {"gmail": ("https://mail.google.com/mail/u/0/", "mail.google.com"), "outlook": ("https://outlook.live.com/mail/", "outlook.live.com")}
 MAIL_DOMAINS = {
@@ -332,6 +350,9 @@ class Outcome:
     # When the watch stopped the run for going round in circles: how (repeat | judge), at which turn, and the count of each tool
     # name in its last calls. For the makers, with nothing of the person, the job or the page: see _Watch._stopped.
     stuck: dict[str, Any] | None = None
+    # What a form that was not sent leaves to learn from (improve.trace_of), with nothing of the person in it; None when it was
+    # sent, or stopped for a reason that is no fault of its filling (improve.NO_TRACE).
+    trace: dict[str, Any] | None = None
 
     @property
     def needs_mail(self) -> bool:
@@ -1235,6 +1256,8 @@ class _Traced:
             self.clock.note = self.note
         if isinstance(session, _Patient) and full:
             session.on_wait = self.note
+        # The last calls, whatever `full` says: what a form that fails leaves in its trace (improve.py).
+        self.calls: deque[str] = deque(maxlen=TRACE_CALLS)
 
     def _hide(self, text: str) -> str:
         for secret in self.secrets:
@@ -1255,6 +1278,9 @@ class _Traced:
         self.clock.tool(name, took)
         text = " ".join(tool_text(result).split())[:300]
         self.note(f"<- {took:.1f}s {'ERROR ' if result.isError else ''}{text}")
+        if name not in QUIET_CALLS:
+            said = json.dumps(arguments or {}, ensure_ascii=False)[:160]
+            self.calls.append(self._hide(f"{name} {said} -> {'ERROR ' if result.isError else ''}{text[:140]}"))
         return result
 
 
@@ -1323,11 +1349,33 @@ async def run_on_page(
         outcome = await _run_on_page(
             session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit, gate, quick, known, learning,
         )
+        if outcome.status not in ("submitted", "unconfirmed") and outcome.reason not in NO_TRACE:
+            outcome = await _learn_from_failure(traced, outcome, known, learning, answers)
         return replace(outcome, made_account=outcome.made_account or way_in.made_account) if way_in.made_account else outcome
     finally:
         CLOCK.reset(token)
         MAIL.reset(mailing)
         traced.note(clock.summary())
+
+
+async def _learn_from_failure(traced: _Traced, outcome: Outcome, known: Known, learning: _Learning | None, answers: str) -> Outcome:
+    """A form that was not sent, with its trace (improve.trace_of), and on a site with no fill script the pages it got through
+    kept as a partial script for the next form there (store.keep_partial). Never in the way of the outcome."""
+    try:
+        fields = await fields_now(traced)
+        invalid = outcome.invalid or await _invalid_fields(traced)
+        address = await _address_now(traced)
+        pages = [tuple(str(item.get("label") or "") for item in page) for page, _ in await learning.recorder.left()] if learning else []
+        trace = trace_of(outcome.summary, outcome.reason, address, pages, fields, invalid, list(traced.calls), known.answers, traced.secrets, outcome.stuck)
+        trace["cause"] = cause_of(outcome.reason, invalid, fields)
+        keep = getattr(learning.book, "keep_partial", None) if learning is not None and outcome.reason in FORM_FAULTS else None
+        if keep is not None and learning is not None and (partial := await learning.recorder.partial(learning.site, known, learning.cv_file, learning.family)):
+            what = keep(partial)
+            traced.note(f"== partial script {what or 'not kept'} for {learning.site}: {len(partial.pages)} page(s) it got through")
+        return replace(outcome, trace=trace)
+    except Exception as error:  # noqa: BLE001
+        traced.note(f"== no trace kept: {type(error).__name__}")
+        return outcome
 
 
 # What the model is told when code signed in for it: the brief's line on the account is then out of date.
