@@ -123,8 +123,8 @@ def test_the_confirmation_link_is_the_sites_own_first_then_any_that_confirms() -
 
 
 def test_every_form_has_a_cap_and_the_sites_behind_a_sign_in_a_lower_one() -> None:
-    assert Limits() == Limits(40, 400_000)
-    assert limits_for("oracle", 40, 400_000) == Limits(40, 250_000, trim=True)
-    assert limits_for("eightfold", 100, 1_000_000) == Limits(40, 250_000, trim=True)
+    assert Limits() == Limits(400, 4_000_000)
+    assert limits_for("oracle", 400, 4_000_000) == Limits(400, 2_500_000, trim=True)
+    assert limits_for("eightfold", 1_000, 10_000_000) == Limits(400, 2_500_000, trim=True)
     assert limits_for("icims", 20, 100_000) == Limits(20, 100_000, trim=True)
     assert NO_PROGRESS_WARN < NO_PROGRESS_STOP

@@ -39,8 +39,10 @@ DEFAULT_MAX_BROWSERS = 5
 # How many of those windows may work on one application site's vendor at once (Greenhouse, Lever, Workday, Ashby...).
 DEFAULT_MAX_PER_SITE = 2
 # The most one form may take of the model before it is left for the person: turns, and tokens sent in all.
-DEFAULT_MAX_FORM_TURNS = 40
-DEFAULT_MAX_FORM_TOKENS = 400_000
+# Raised 10x on 2026-12-19 (from 40 and 400,000) so forms are not cut off before they are sent while the agent learns
+# new sites; the stuck checks (apply.NO_PROGRESS_STOP, repeated calls) still end a form that goes in circles.
+DEFAULT_MAX_FORM_TURNS = 400
+DEFAULT_MAX_FORM_TOKENS = 4_000_000
 # What is done with a site that wants its own sign-in before its form (Workday, Oracle, Y Combinator's Work at a Startup,
 # Wellfound, LinkedIn, Indeed): left for the person (needs_you), or tried like any other (try).
 WALLED_SITES = ("needs_you", "try")
@@ -48,7 +50,7 @@ WALLED_SITES = ("needs_you", "try")
 WALLED_NAMES = ("workday", "oracle", "ycombinator", "wellfound", "linkedin", "indeed", "jobicy", "successfactors", "eightfold")
 ANY_WALLED = "*"
 # Workday is tried: its account is made and signed in to by code, with no model turn (signin.py). Oracle and Eightfold are tried
-# too, since 2026-12-07: a form there is capped at 40 turns and 250,000 tokens (apply.ACCOUNT_SITE_LIMITS) and ended once it
+# too, since 2026-12-07: a form there is capped at 400 turns and 2,500,000 tokens (apply.ACCOUNT_SITE_LIMITS) and ended once it
 # stops changing the page, where the runs before went to 1.5 million; and the first way in the agent gets through is learned
 # and replayed with no model on every company on that vendor (replay.py). The rest wait for the person.
 DEFAULT_WALLED = {ANY_WALLED: "needs_you", "workday": "try", "oracle": "try", "eightfold": "try"}
@@ -532,8 +534,8 @@ def load_config(workspace: Path) -> Config:
         max_typed_chars=_typed(raw.get("max_typed_chars", DEFAULT_MAX_TYPED_CHARS)),
         typing_wpm=_wpm(raw.get("typing_wpm", DEFAULT_TYPING_WPM)),
         short_typing_wpm=_wpm(raw.get("short_typing_wpm", DEFAULT_SHORT_TYPING_WPM), "short_typing_wpm", MAX_SHORT_TYPING_WPM, "typing_wpm"),
-        max_form_turns=_whole(raw.get("max_form_turns", DEFAULT_MAX_FORM_TURNS), "max_form_turns", 5, 500),
-        max_form_tokens=_whole(raw.get("max_form_tokens", DEFAULT_MAX_FORM_TOKENS), "max_form_tokens", 20_000, 20_000_000),
+        max_form_turns=_whole(raw.get("max_form_turns", DEFAULT_MAX_FORM_TURNS), "max_form_turns", 5, 5_000),
+        max_form_tokens=_whole(raw.get("max_form_tokens", DEFAULT_MAX_FORM_TOKENS), "max_form_tokens", 20_000, 200_000_000),
         walled_sites=_walled(raw.get("walled_sites")),
         max_browsers=_browsers(raw.get("max_browsers", DEFAULT_MAX_BROWSERS)),
         max_per_site=_per_site(raw.get("max_per_site", DEFAULT_MAX_PER_SITE)),
