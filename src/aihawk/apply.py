@@ -715,20 +715,20 @@ class Limits:
     """The most a form may take before it is ended unsent: model turns, and tokens sent to the model in all. A form that needs
     more (an Oracle form took 189 turns and 8.4 million tokens) is one for the person."""
 
-    turns: int = 40
-    tokens: int = 400_000
+    turns: int = 400
+    tokens: int = 4_000_000
     # Older large page readings cut to their start (_trim_readings), whatever AIHAWK_TRIM_READINGS says.
     trim: bool = False
 
 
 # Workday's pages are one large app, read again and again over five or six steps: a real dry run went past a million tokens.
 # Until its steps are filled by code, a Workday form gets this much at most, with its older readings cut.
-WORKDAY_LIMITS = Limits(turns=30, tokens=150_000, trim=True)
+WORKDAY_LIMITS = Limits(turns=300, tokens=1_500_000, trim=True)
 
 
 # The other sites behind their own sign-in, one large app each like Workday's: an Oracle form once took 189 turns and 8.4
 # million tokens. A form there that a script did not fill gets this much at most, its readings cut.
-ACCOUNT_SITE_LIMITS = Limits(turns=40, tokens=250_000, trim=True)
+ACCOUNT_SITE_LIMITS = Limits(turns=400, tokens=2_500_000, trim=True)
 ACCOUNT_SITES = frozenset({"oracle", "eightfold", "icims", "successfactors", "taleo", "avature", "phenom", "brassring", "ukg", "dayforce"})
 
 
