@@ -218,6 +218,13 @@ async def install_resume(client: Gateway, config: Config, path: Path, store: Sto
     return profile
 
 
+# The settings written as whole numbers; a word typed in one is written as it is, and refused when the file is read back.
+WHOLE_SETTINGS = frozenset({
+    "max_age_days", "max_browsers", "max_per_site", "review_minutes", "typing_wpm", "short_typing_wpm", "max_typed_chars",
+    "max_form_turns", "max_form_tokens",
+})
+
+
 def save_setting(config: Config, name: str, value: str) -> None:
     """One setting as the Settings screen changes it. `places` and `exclude` are lists written with commas; the others are read
     as they stand, and an empty one goes back to its default. The titles are not among them: they come from the resume."""
@@ -232,8 +239,12 @@ def save_setting(config: Config, name: str, value: str) -> None:
         filters["exclude"] = words
     elif name in ("auto_approve", "headless", "strict_answers"):
         settings[name] = value.strip().lower() in ("on", "true", "yes")
+    elif name == "vision" and value.strip().lower() in ("on", "off"):
+        settings[name] = value.strip().lower() == "on"
+    elif name == "vision" and value.strip().lower() == "auto":
+        settings.pop(name, None)
     elif value.strip():
-        settings[name] = int(value) if name in ("max_age_days", "max_browsers", "max_per_site") and value.strip().isdigit() else value.strip()
+        settings[name] = int(value) if name in WHOLE_SETTINGS and value.strip().isdigit() else value.strip()
     else:
         settings.pop(name, None)
     # Refused here, before the file changes: a setting that would not load must not stop the next start.

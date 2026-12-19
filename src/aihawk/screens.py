@@ -20,6 +20,7 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Footer, Input, RichLog, Static
 
+from aihawk import clipboard
 from aihawk.apply import Review, Verdict, why_not_sent
 from aihawk.llm import money
 from aihawk.scoring import score as score_of
@@ -69,6 +70,55 @@ class Rows(DataTable):
 WIDE_ENOUGH = 100
 
 
+class PasteInput(Input):
+    """An input that pastes what the computer's clipboard holds. Ctrl+V, Shift+Insert and Ctrl+Shift+V read it directly
+    (Textual's own Ctrl+V pasted only what was copied inside AIHawk), and a paste the terminal sends keeps every line,
+    joined with `joiner`, instead of only its first."""
+
+    BINDINGS: ClassVar = [
+        Binding("ctrl+v,shift+insert,ctrl+shift+v", "paste", "Paste", show=False),
+        Binding("ctrl+u", "clear_all", "Clear", show=False),
+    ]
+
+    def __init__(self, *args: Any, joiner: str = " ", **options: Any) -> None:
+        super().__init__(*args, **options)
+        self.joiner = joiner
+
+    def put(self, text: str) -> None:
+        text = clipboard.cleaned(text, self.joiner)
+        if not text:
+            return
+        start, end = self.selection
+        self.replace(text, min(start, end), max(start, end))
+
+    def action_paste(self) -> None:
+        self.put(clipboard.read() or self.app.clipboard)
+
+    def action_clear_all(self) -> None:
+        self.value = ""
+
+    def _on_paste(self, event: events.Paste) -> None:
+        # prevent_default: Input's own handler would run after this one and paste the first line a second time.
+        event.prevent_default()
+        event.stop()
+        self.put(event.text)
+
+
+def hint_text(hint: str) -> Text:
+    """A line of keys, "Enter saves · Esc goes back", with each part's key in bold: the eye finds the key, then reads what it does."""
+    text = Text()
+    for number, part in enumerate(hint.split(" · ")):
+        if number:
+            text.append(" · ", style="dim")
+        first, _, rest = part.partition(" ")
+        if first and len(first) <= 8 and "\n" not in first:
+            text.append(first, style="bold")
+            text.append(f" {rest}" if rest else "")
+        else:
+            text.append(part)
+    return text
+
+
 class TextPrompt(ModalScreen[str | None]):
     """One question, one line of answer. Enter answers, Escape skips."""
 
@@ -76,9 +126,13 @@ class TextPrompt(ModalScreen[str | None]):
 
     def __init__(
         self, question: str, *, placeholder: str = "", password: bool = False, hint: str = "Enter · Esc goes back", value: str | None = None,
-        check: Callable[[str], str | None] | None = None, problem: str = "", link: str = "",
+        check: Callable[[str], str | None] | None = None, problem: str = "", link: str = "", joiner: str = " ", title: str = "",
     ) -> None:
         super().__init__()
+        # What a pasted text's lines are joined with: ", " for a list of places or words, a space for the rest.
+        self.joiner = joiner
+        # The dialog's frame title, such as "Settings", when the question belongs to a screen behind it.
+        self.frame_title = title
         # With a value to change, Enter on an empty line clears it, and only Esc leaves it as it is.
         self.value = value
         self.question = question
@@ -94,11 +148,12 @@ class TextPrompt(ModalScreen[str | None]):
         self.link = link
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="dialog"):
+        with Vertical(id="dialog") as dialog:
+            dialog.border_title = self.frame_title or None
             yield Static(self.question, id="question", markup=False)
-            yield Input(value=self.value or "", placeholder=self.placeholder, password=self.password, id="answer")
+            yield PasteInput(value=self.value or "", placeholder=self.placeholder, password=self.password, id="answer", joiner=self.joiner)
             yield Static("", id="problem", markup=False)
-            yield Static(self.hint, classes="hint", markup=False)
+            yield Static(hint_text(self.hint), classes="hint")
 
     def on_mount(self) -> None:
         if self.problem:
@@ -148,7 +203,7 @@ class Choice(ModalScreen[str | None]):
             yield Rows(id="choices", cursor_type="row", show_header=False)
             if self.footnote:
                 yield Static(self.footnote, classes="hint", markup=False)
-            yield Static(self.hint, classes="hint", markup=False)
+            yield Static(hint_text(self.hint), classes="hint")
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
@@ -501,29 +556,59 @@ class JobDetails(ModalScreen[None]):
 
 
 class Settings(ModalScreen[str | None]):
-    """Everything that can be changed, one row each. Enter changes the row, Esc goes back."""
+    """Everything that can be changed, one row each, in groups. Enter changes the row, Esc goes back. The line under the
+    table says what the highlighted row does."""
 
     BINDINGS: ClassVar = [Binding("escape,q,e", "close", "Back")]
 
-    def __init__(self, rows: list[tuple[str, str, str]], title: str = "Settings") -> None:
+    def __init__(
+        self, rows: list[tuple[str, str, str]], title: str = "Settings", groups: dict[str, str] | None = None,
+        notes: dict[str, str] | None = None, hint: str = "Enter changes it · Esc goes back",
+    ) -> None:
         super().__init__()
         self.rows = rows
         self.title_text = title
+        # The group each row's key is in, named on the group's first row; and what each row does, said under the table.
+        self.groups = groups or {}
+        self.notes = notes or {}
+        self.hint = hint
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="wide"):
-            yield Static(self.title_text, id="question", markup=False)
+        with Vertical(id="wide") as frame:
+            frame.border_title = self.title_text
             yield Rows(id="settings", cursor_type="row", show_header=False)
-            yield Static("Enter changes it · Esc goes back", classes="hint")
+            yield Static("", id="note", classes="hint", markup=False)
+            yield Static(hint_text(self.hint), classes="hint")
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        room = max(20, int(self.app.size.width * 0.95) - 8 - 4 - 22)
-        table.add_column("What", key="what", width=22)
+        grouped = bool(self.groups)
+        group_width = max((len(name) for name in self.groups.values()), default=0) + 2 if grouped else 0
+        what = max(22, *(len(label) + 2 for _, label, _ in self.rows)) if self.rows else 22
+        what = min(what, 30)
+        room = max(20, int(self.app.size.width * 0.95) - 8 - 4 - what - (group_width + 2 if grouped else 0))
+        if grouped:
+            table.add_column("Group", key="group", width=group_width)
+        table.add_column("What", key="what", width=what)
         table.add_column("Now", key="now", width=room)
+        last = None
         for key, label, now in self.rows:
-            table.add_row(Text(label), Text(now), key=key)
+            cells: list[Text] = []
+            if grouped:
+                group = self.groups.get(key, "")
+                cells.append(Text(group if group != last else "", style="bold"))
+                last = group
+            cells += [Text(label), clipped(now, room)]
+            table.add_row(*cells, key=key)
         table.focus()
+
+    @on(DataTable.RowHighlighted)
+    def highlighted(self, event: DataTable.RowHighlighted) -> None:
+        event.stop()
+        note = self.query_one("#note", Static)
+        words = self.notes.get(str(event.row_key.value), "")
+        note.update(words)
+        note.display = bool(words)
 
     @on(DataTable.RowSelected)
     def chosen(self, event: DataTable.RowSelected) -> None:
@@ -532,6 +617,96 @@ class Settings(ModalScreen[str | None]):
 
     def action_close(self) -> None:
         self.dismiss(None)
+
+
+# The keys of the main list, for the help screen (?): what each one does, in the order a person meets them.
+HELP_KEYS = (
+    ("Moving", (
+        ("↑ ↓", "move through the jobs on the page"), ("← →", "the page before or after"), ("Home End", "first or last job on the page"),
+    )),
+    ("Choosing", (
+        ("space Enter", "select the job, or unselect it"), ("Ctrl+A", "select every job on the page not tried yet, or none"),
+        ("i", "read the posting, with its fit"), ("o", "open the posting in your browser"), ("t", "tailor your resume to the job"),
+        ("a", "apply to the selected jobs"),
+    )),
+    ("Narrowing", (
+        ("/", "search the jobs by company, role or place"), ("f", "filters: score, site, status, remote, search"),
+        ("x", "clear every filter"), ("F5", "look for jobs posted since"),
+    )),
+    ("Seeing", (
+        ("p", "show or hide the job preview beside the list"), ("s", "the applications sent and why others were not"),
+        ("u", "tokens and cost"), ("e", "settings, your answers, mail, key and theme"),
+    )),
+    ("Typing", (
+        ("Ctrl+V", "paste from your clipboard in any field (also Shift+Insert)"), ("Ctrl+U", "clear the field"),
+        ("Ctrl+C", "copy what is selected; with nothing selected, quit"),
+    )),
+)
+
+
+class Help(ModalScreen[None]):
+    """Every key of the list, grouped. Any of Esc, q or ? closes it."""
+
+    BINDINGS: ClassVar = [Binding("escape,q,question_mark,enter", "close", "Back")]
+
+    def compose(self) -> ComposeResult:
+        text = Text()
+        for number, (group, keys) in enumerate(HELP_KEYS):
+            if number:
+                text.append("\n")
+            text.append(f"{group}\n", style="bold underline")
+            for key, what in keys:
+                text.append(f"  {key:<12}", style="bold")
+                text.append(f"{what}\n")
+        with Vertical(id="dialog") as frame:
+            frame.border_title = "Keys"
+            with VerticalScroll(id="summary"):
+                yield Static(text)
+            yield Static(hint_text("Esc goes back"), classes="hint")
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+
+def preview_text(item: Stored, fit: Fit | None, width: int = 60) -> Text:
+    """The job under the cursor, beside the list: role, company, place, the fit in colour, and the start of the posting."""
+    job = item.job
+    text = Text()
+    text.append(" ".join(job.title.split()) + "\n", style="bold")
+    text.append(" · ".join(part for part in (" ".join(job.company.split()), " ".join(job.location.split())) if part) + "\n", style="dim")
+    if item.score is not None:
+        text.append("\n")
+        text.append(f"{item.score:.1f}", style=f"bold {score_colour(item.score)}")
+        text.append(" of 5  ")
+        text.append(score_bar(item.score), style=score_colour(item.score))
+        text.append("\n")
+    if item.status in SENT_MARKS:
+        text.append(f"{SENT_MARKS[item.status]} tried: s shows how it went\n", style="dim")
+    if fit is not None:
+        for label, words, style in (("Matches", fit.matched, "green"), ("Missing", fit.missing, "yellow"), ("Blockers", fit.blockers, "red")):
+            if words:
+                text.append(f"\n{label}: ", style=f"bold {style}")
+                text.append(", ".join(words[:8]) + ("…" if len(words) > 8 else ""))
+        text.append("\n")
+    body = readable(job.description)
+    if body:
+        lines = body.splitlines()
+        shown = "\n".join(lines[:40])
+        text.append("\n" + shown[:2400])
+        if len(lines) > 40 or len(shown) > 2400:
+            text.append("\n… i reads the rest", style="dim")
+    return text
+
+
+def score_colour(score: float) -> str:
+    """Green for a strong fit, yellow for a fair one, dim for the rest: the eye finds the good ones down the column."""
+    return "green" if score >= 4 else "yellow" if score >= 3 else "bright_black"
+
+
+def score_bar(score: float, cells: int = 5) -> str:
+    """The score as a bar of `cells`, filled to how far it is from 1 to 5."""
+    filled = max(0, min(cells, int((score - 1) / 4 * cells + 0.5)))
+    return "▰" * filled + "▱" * (cells - filled)
 
 
 class SignIn(ModalScreen[bool]):
@@ -548,7 +723,7 @@ class SignIn(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Static(self.text, id="question", markup=False)
-            yield Static(self.hint, classes="hint", markup=False)
+            yield Static(hint_text(self.hint), classes="hint")
 
     def action_done(self, done: bool) -> None:
         self.dismiss(done)
@@ -569,7 +744,7 @@ class Confirm(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Static(self.question, id="question", markup=False)
-            yield Static(self.hint, classes="hint", markup=False)
+            yield Static(hint_text(self.hint), classes="hint")
 
     def action_answer(self, yes: bool) -> None:
         self.dismiss(yes)
