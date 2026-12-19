@@ -19,6 +19,7 @@ from aihawk.apply import LIMITS, MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, Re
 from aihawk.apply import sign_in as sign_in_browser
 from aihawk.config import DEFAULT_MAX_PER_SITE, Config, ConfigError, key_variable, load_config, provider_name
 from aihawk.database import RECALL, load_manifest, search
+from aihawk.improve import lessons, notes_guidance
 from aihawk.known import MEMORY, names
 from aihawk.library import Library
 from aihawk.liveness import posting_is_closed
@@ -27,7 +28,7 @@ from aihawk.outreach import draft as draft_outreach
 from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
 from aihawk.preflight import Person, route
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
-from aihawk.quickfill import STRICT
+from aihawk.quickfill import RECIPES, STRICT
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
 from aihawk.render import fit as fit_page
 from aihawk.render import template_text
@@ -485,6 +486,11 @@ class Session:
         if signing.read_code is not None:
             everywhere = tuple(extra for extra in everywhere if extra.name not in MAILBOXES)
         guidance = _guidance(plugin, everywhere)
+        # The lessons earlier forms on this site left (improve.py), scored by how this one goes.
+        site = vendor_of(host) if vendor_of(host) != "other" else host
+        notes = self.store.notes(site)
+        guidance += notes_guidance(notes)
+        self.store.used_notes(item.job.id, [note_id for note_id, _ in notes])
         # One plain request first: a posting that has closed ends here in a second, with no browser and no AI call.
         if await self._is_closed(found.url, item.job.apply_url or job.apply_url):
             outcome = Outcome("blocked", CLOSED_WORDS, reason="closed")
@@ -498,6 +504,8 @@ class Session:
         remembered = MEMORY.set(self.store)
         # And on a site with no fill script, how its form was filled, to fill the next one there with no model (aihawk.replay).
         scripted = BOOK.set(self.store)
+        # And which way of filling worked on each kind of dropdown, by its markup, for every site (quickfill.RECIPES).
+        recipes = RECIPES.set(self.store)
         LIMITS.set(limits_for(vendor_of(host), self.config.max_form_turns, self.config.max_form_tokens))
         # Counted before the wait for the engine, so that the engine is either already coming (waited for) or not started.
         self.browsers += 1
@@ -519,13 +527,32 @@ class Session:
             STRICT.reset(strict)
             MEMORY.reset(remembered)
             BOOK.reset(scripted)
+            RECIPES.reset(recipes)
         self.store.settle_learned(item.job.id, outcome.status in SUBMITTED)
         # A script is kept only from a send the page confirmed; one replayed on a form that went wrong counts a failure.
         settled = self.store.settle_scripts(item.job.id, outcome.status == "submitted", outcome.status not in SUBMITTED and outcome.reason in FORM_FAULTS)
         if said := SCRIPT_WORDS.get(settled):
             log(said.format(host=host))
+        form_fault = outcome.status not in SUBMITTED and outcome.reason in FORM_FAULTS
+        if dropped := self.store.settle_notes(item.job.id, outcome.status in SUBMITTED, form_fault):
+            log(f"{dropped} lesson(s) for {site} dropped: the forms that carried them kept failing.")
+        if outcome.trace is not None:
+            await self._learn(item, host, site, outcome, log)
         used = await self._record(item, host, outcome, mark)
         return self._ended(item, host, outcome, used, started, plugin, log)
+
+    async def _learn(self, item: Stored, host: str, site: str, outcome: Outcome, log: Log) -> None:
+        """A form that was not sent: its trace kept, and on a fault of the form's own, a few lessons for the site's next forms,
+        written by the quick model from the trace (improve.py). Never in the way of the next job."""
+        trace = dict(outcome.trace or {})
+        cause = str(trace.pop("cause", "") or outcome.reason or "other")
+        with suppress(Exception):
+            self.store.add_trace(item.job.id, site, vendor_of(host), outcome.status, outcome.reason, cause, outcome.steps, trace)
+        if outcome.reason not in FORM_FAULTS:
+            return
+        with suppress(Exception):
+            if added := self.store.add_notes(site, await lessons(self.client, self.config.quick_model, site, trace)):
+                log(f"{added} lesson(s) for {site} learned from this form, for the next one there.")
 
     def _person(self, cv: str) -> Person:
         """The name and email a job board asks for before it says where its Apply button goes, from the answers and the CV."""

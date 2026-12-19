@@ -157,6 +157,12 @@ class Script:
     family: str = ""
 
     @property
+    def partial(self) -> bool:
+        """Whether this is only the pages a form got through before it failed (improve.py): no send control was reached, and
+        the agent takes the form on from where it ends."""
+        return not self.submit.text
+
+    @property
     def shape(self) -> str:
         """What tells one form on the site from another: the labels of its first page."""
         return "|".join(sorted(set(self.pages[0].labels))) if self.pages else ""
@@ -343,6 +349,27 @@ class Recorder:
         return way_in, form
 
 
+    async def left(self) -> list[tuple[list[dict[str, Any]], Control]]:
+        """The pages the form went through and left, the last click counted once the page after it is read."""
+        await self._settle()
+        return self.pages
+
+    async def partial(self, site: str, known: Known, cv_file: Path, family: str = "") -> Script | None:
+        """The pages of the form this run got through and left, with no send control, when it did not reach the send: the next
+        form there is filled through them by replay and the agent starts where this one stopped (improve.py). None when it
+        left no page of the form, or only the way in."""
+        await self._settle()
+        pages = [
+            Page(_labels(fields), tuple(entry for item in fields if (entry := entry_of(item, known, cv_file)) is not None), go)
+            for fields, go in self.pages
+        ]
+        cut = way_in_split([*pages, Page()])
+        form = pages[cut:]
+        if not form or not any(page.entries for page in form):
+            return None
+        return Script(site, tuple(form), Control(""), family=family)
+
+
 def way_in_split(pages: list[Page]) -> int:
     """How many of the first pages are the way in: up to the last page, before the form's own, that asked for a password or a
     mailed code; 0 when none did."""
@@ -513,7 +540,7 @@ async def replay(session: Any, script: Script, known: Known, cv_file: Path, type
             break
         await asyncio.sleep(PAGE_SETTLE_S)
     done.left = [str(item.get("label") or "a field with no label") for item in await _fields_now(session) if item.get("required") and not item.get("now")]
-    if not done.stopped and done.pages == len(script.pages):
+    if not done.stopped and done.pages == len(script.pages) and not script.partial:
         done.submit = await find(session, script.submit)
     return done
 

@@ -19,7 +19,7 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from aihawk.known import Known, Learned
 from aihawk.llm import SPEND, Gateway, structured
@@ -76,6 +76,12 @@ FORM_FIELDS = (
     const legend = set && (set.querySelector('legend') || set.querySelector('label'));
     return { text: (legend && legend.innerText) || (set && set.getAttribute('aria-label')) || el.name };
   };
+  // What kind of control a field is by its markup, the same on every site that draws it the same way: the tag, its role and
+  // popup, a vendor's automation id, and the first plain class words of it and its parent (no hashes, no numbers).
+  const words3 = node => String((node && node.getAttribute && node.getAttribute('class')) || '').split(/\s+/)
+    .filter(t => /^[a-z][a-z_-]{2,30}$/i.test(t)).slice(0, 3).join('.');
+  const sigOf = el => [el.tagName.toLowerCase(), el.getAttribute('role') || '', el.getAttribute('aria-autocomplete') || '',
+    el.getAttribute('aria-haspopup') || '', el.getAttribute('data-automation-id') || '', words3(el), words3(el.parentElement)].join('|');
   const required = el => el.required || el.getAttribute('aria-required') === 'true' || starred(rawLabel(el));
   const opener = el => {
     let node = el.parentElement;
@@ -114,7 +120,7 @@ FORM_FIELDS = (
       if (el.checked) entry.now = (entry.now ? entry.now + ' | ' : '') + option.label;
       continue;
     }
-    const base = { label: labelOf(el), selector: cssPath(el), required: required(el) };
+    const base = { label: labelOf(el), selector: cssPath(el), required: required(el), sig: sigOf(el) };
     if (type === 'file') { fields.push({ ...base, kind: 'file', opener: aimable(el) ? '' : opener(el), now: Array.from(el.files || []).map(f => f.name).join(', ') }); continue; }
     if (el.tagName === 'SELECT') {
       const options = Array.from(el.options).filter(o => o.value !== '' && !o.disabled).map(o => clean(o.text));
@@ -401,12 +407,6 @@ async def _fill_one(session: Any, item: dict[str, Any], value: str, cv_file: Pat
     async def ok(name: str, arguments: dict[str, Any]) -> bool:
         return not getattr(await session.call_tool(name, arguments), "isError", True)
 
-    async def picked(found: str) -> bool:
-        if not (item.get("pick") and pick):
-            return await ok("browser_click", {"selector": found})
-        result = await session.call_tool("browser_click", {"selector": found})
-        return not getattr(result, "isError", True) or LANDED_INSIDE in _text(result)
-
     if kind in ("text", "textarea"):
         if item.get("national"):
             # A phone field whose dial code is a list of its own takes the number without it.
@@ -429,39 +429,8 @@ async def _fill_one(session: Any, item: dict[str, Any], value: str, cv_file: Pat
         return ("ticked", 0) if item.get("now") or await ok("browser_click", {"selector": selector}) else ("", 0)
     if kind == "date":
         return await _fill_date(session, item, value)
-    if kind == "choice" and item.get("menu"):
-        return await _pick_from_menu(session, item, value)
     if kind == "choice":
-        options = item.get("options") or []
-        text = str(_match(options, value) or value) if options else value
-        if not (await ok("browser_click", {"selector": selector}) and await ok("browser_type", {"selector": selector, "text": text})):
-            return "", 0
-        if item.get("search"):
-            # A list that searches on Enter (Workday's prompts): the results are drawn after it, and the best is first.
-            await ok("browser_press_key", {"key": "Enter"})
-            for read in range(OPTION_READS):
-                found = await _json(session, f"{PICK_OPTION}({json.dumps(text)}, {json.dumps(read == OPTION_READS - 1)})")
-                if found and await ok("browser_click", {"selector": found}):
-                    return text, len(text)
-                await asyncio.sleep(0.25)
-            await ok("browser_press_key", {"key": "Escape"})
-            return "", 0
-        # The option is clicked when one shows that names the answer: a list that looks its options up as one types (a city)
-        # draws them a moment later, and Enter before then picks nothing. With none shown, Enter picks what the list offers.
-        # A lookup may find nothing for the whole answer and the place for its first part: Greenhouse's city box offers nothing
-        # for "Jersey City, NJ" and "Jersey City, New Jersey, United States" for "Jersey City". The first part is typed then.
-        head = text.split(",", 1)[0].strip()
-        options_from = pick if item.get("pick") and pick else PICK_OPTION
-        for typed in (text, head) if head and head != text else (text,):
-            if typed != text and not await ok("browser_type", {"selector": selector, "text": typed}):
-                break
-            for read in range(OPTION_READS):
-                found = await _json(session, f"{options_from}({json.dumps(text)}, true)")
-                if found and await picked(found):
-                    return text, len(text) + (len(typed) if typed != text else 0)
-                if read < OPTION_READS - 1:
-                    await asyncio.sleep(0.25)
-        return (text, len(text)) if await ok("browser_press_key", {"key": "Enter"}) else ("", 0)
+        return await _fill_choice(session, item, value, pick)
     if kind == "file":
         if "resume" not in value.casefold() and "cv" not in value.casefold():
             return "", 0
@@ -469,6 +438,108 @@ async def _fill_one(session: Any, item: dict[str, Any], value: str, cv_file: Pat
             if target and await ok("browser_upload_files", {"selector": target, "paths": [str(cv_file)]}):
                 return cv_file.name, 0
     return "", 0
+
+
+# The ways a custom dropdown is filled, by name: the one its markup asks for first (a list that opens on a click, one that
+# searches on Enter, one that offers options as one types), then the way that worked on that markup before (RECIPES).
+CHOICE_WAYS = ("type_pick", "search_enter", "menu")
+
+
+class RecipeBook(Protocol):
+    """Where the ways of filling that worked are kept, by a field's markup (store.recipe, store.recipe_went)."""
+
+    def recipe(self, sig: str, kind: str) -> str: ...
+
+    def recipe_went(self, sig: str, kind: str, strategy: str, worked: bool) -> None: ...
+
+
+# The recipe book of the application running in this task, set by the session; None where nothing is learned (tests).
+RECIPES: ContextVar[RecipeBook | None] = ContextVar("aihawk_recipes", default=None)
+
+# Whether a dropdown shows the answer once filled: in its own value, or in the box drawn around it. True when it cannot be read.
+HOLDS = r"""((selector, wanted) => {
+  const el = document.querySelector(selector);
+  if (!el) return true;
+  const box = el.closest('[class*=control], [class*=select], [data-automation-id^=formField], [role=combobox]') || el.parentElement;
+  const text = ((el.value || '') + ' ' + (box ? box.innerText : '')).toLowerCase();
+  const want = String(wanted || '').toLowerCase().split(',')[0].trim();
+  return !want || text.includes(want);
+})"""
+
+
+async def _holds(session: Any, item: dict[str, Any], text: str) -> bool:
+    found = await _json(session, f"{HOLDS}({json.dumps(item.get('selector') or '')}, {json.dumps(text)})")
+    return found is not False
+
+
+async def _fill_choice(session: Any, item: dict[str, Any], value: str, pick: str = "") -> tuple[str, int]:
+    """A custom dropdown filled the way its markup asks for. With a recipe book (RECIPES) and the field's markup known, the way
+    that worked on that markup before goes first, each way's answer is checked on the page, the others are tried when it did
+    not take, and how each went is kept: what one site teaches, every site drawn the same way uses."""
+    default = "menu" if item.get("menu") else "search_enter" if item.get("search") else "type_pick"
+    book, sig = RECIPES.get(), str(item.get("sig") or "")
+    if book is None or not sig:
+        return await _choice_way(default, session, item, value, pick)
+    learned = book.recipe(sig, "choice")
+    for way in dict.fromkeys(way for way in (learned, default, *CHOICE_WAYS) if way):
+        done, typed = await _choice_way(way, session, item, value, pick)
+        worked = bool(done) and await _holds(session, item, done)
+        book.recipe_went(sig, "choice", way, worked)
+        if worked:
+            return done, typed
+    return "", 0
+
+
+async def _choice_way(way: str, session: Any, item: dict[str, Any], value: str, pick: str = "") -> tuple[str, int]:
+    """One way of filling a custom dropdown (CHOICE_WAYS)."""
+    if way == "menu":
+        return await _pick_from_menu(session, item, value)
+    return await _type_into_choice(session, item, value, pick, search=way == "search_enter")
+
+
+async def _type_into_choice(session: Any, item: dict[str, Any], value: str, pick: str = "", search: bool = False) -> tuple[str, int]:
+    """A dropdown that takes typing: the answer typed, then the option that names it clicked (a search list after Enter)."""
+    selector = item.get("selector", "")
+
+    async def ok(name: str, arguments: dict[str, Any]) -> bool:
+        return not getattr(await session.call_tool(name, arguments), "isError", True)
+
+    async def picked(found: str) -> bool:
+        if not (item.get("pick") and pick):
+            return await ok("browser_click", {"selector": found})
+        result = await session.call_tool("browser_click", {"selector": found})
+        return not getattr(result, "isError", True) or LANDED_INSIDE in _text(result)
+
+    options = item.get("options") or []
+    text = str(_match(options, value) or value) if options else value
+    if not (await ok("browser_click", {"selector": selector}) and await ok("browser_type", {"selector": selector, "text": text})):
+        return "", 0
+    if search:
+        # A list that searches on Enter (Workday's prompts): the results are drawn after it, and the best is first.
+        await ok("browser_press_key", {"key": "Enter"})
+        for read in range(OPTION_READS):
+            found = await _json(session, f"{PICK_OPTION}({json.dumps(text)}, {json.dumps(read == OPTION_READS - 1)})")
+            if found and await ok("browser_click", {"selector": found}):
+                return text, len(text)
+            await asyncio.sleep(0.25)
+        await ok("browser_press_key", {"key": "Escape"})
+        return "", 0
+    # The option is clicked when one shows that names the answer: a list that looks its options up as one types (a city)
+    # draws them a moment later, and Enter before then picks nothing. With none shown, Enter picks what the list offers.
+    # A lookup may find nothing for the whole answer and the place for its first part: Greenhouse's city box offers nothing
+    # for "Jersey City, NJ" and "Jersey City, New Jersey, United States" for "Jersey City". The first part is typed then.
+    head = text.split(",", 1)[0].strip()
+    options_from = pick if item.get("pick") and pick else PICK_OPTION
+    for typed in (text, head) if head and head != text else (text,):
+        if typed != text and not await ok("browser_type", {"selector": selector, "text": typed}):
+            break
+        for read in range(OPTION_READS):
+            found = await _json(session, f"{options_from}({json.dumps(text)}, true)")
+            if found and await picked(found):
+                return text, len(text) + (len(typed) if typed != text else 0)
+            if read < OPTION_READS - 1:
+                await asyncio.sleep(0.25)
+    return (text, len(text)) if await ok("browser_press_key", {"key": "Enter"}) else ("", 0)
 
 
 async def _pick_from_menu(session: Any, item: dict[str, Any], value: str) -> tuple[str, int]:

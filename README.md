@@ -79,6 +79,10 @@ The first start downloads about 250 MB and takes a minute or two; after that it 
 | `aihawk [RESUME]` | Opens the app: search, score, pick and apply. Each filled form waits for your yes before it is sent (`review_minutes`). |
 | `aihawk --usage` | Prints the tokens and the cost of every model call so far, by stage and by site. |
 | `aihawk --record URL` | Opens the browser on a form you fill yourself, with no AI, and saves each page's fields for writing a driver. Nothing is sent. |
+| `aihawk --failures` | Lists the forms that were not sent in the last 30 days, by site and cause. |
+| `aihawk --bench` | Scorecard per vendor: tried, sent rate, turns and tokens per form, and what is learned for each. Run it now and then: the rate should rise and the turns fall. |
+| `aihawk --improve` | Ranks the week's failures by site and cause and writes a fix brief for the top 3 to `data/improve/`, for a coding agent to turn into a change. |
+| `aihawk --forget SITE` | Wipes what was learned for a site or vendor (scripts, lessons, traces). |
 | `aihawk-batch setup \| search \| apply \| blocked \| answer` | The same with no screen, printing JSON, for a program that applies on someone's behalf. `AIHAWK_HOME` picks the folder of each person. |
 
 Every setting is in [Configuration](docs/configuration.md). Your CV, answers, keys and what AIHawk records stay in `~/.aihawk/` (or `AIHAWK_HOME`), never in this repository.
