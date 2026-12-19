@@ -122,9 +122,9 @@ def test_the_confirmation_link_is_the_sites_own_first_then_any_that_confirms() -
     assert link_in([["https://example.com/news", "News"]], "example.com", set()) == ""
 
 
-def test_every_form_has_a_cap_and_the_sites_behind_a_sign_in_a_lower_one() -> None:
+def test_every_form_has_a_cap_and_the_sites_behind_a_sign_in_have_their_readings_cut() -> None:
     assert Limits() == Limits(400, 4_000_000)
-    assert limits_for("oracle", 400, 4_000_000) == Limits(400, 2_500_000, trim=True)
-    assert limits_for("eightfold", 1_000, 10_000_000) == Limits(400, 2_500_000, trim=True)
+    assert limits_for("oracle", 400, 4_000_000) == Limits(400, 4_000_000, trim=True)
+    assert limits_for("eightfold", 1_000, 10_000_000) == Limits(1_000, 10_000_000, trim=True)
     assert limits_for("icims", 20, 100_000) == Limits(20, 100_000, trim=True)
     assert NO_PROGRESS_WARN < NO_PROGRESS_STOP

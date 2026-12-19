@@ -742,24 +742,17 @@ class Limits:
     trim: bool = False
 
 
-# Workday's pages are one large app, read again and again over five or six steps: a real dry run went past a million tokens.
-# Until its steps are filled by code, a Workday form gets this much at most, with its older readings cut.
-WORKDAY_LIMITS = Limits(turns=300, tokens=1_500_000, trim=True)
-
-
-# The other sites behind their own sign-in, one large app each like Workday's: an Oracle form once took 189 turns and 8.4
-# million tokens. A form there that a script did not fill gets this much at most, its readings cut.
-ACCOUNT_SITE_LIMITS = Limits(turns=400, tokens=2_500_000, trim=True)
-ACCOUNT_SITES = frozenset({"oracle", "eightfold", "icims", "successfactors", "taleo", "avature", "phenom", "brassring", "ukg", "dayforce"})
+# Workday's pages are one large app, read again and again over five or six steps; the other sites behind their own sign-in
+# (Oracle, Eightfold, iCIMS...) are the same. They had lower caps of their own until 2026-12-19, when 7 of 8 Workday forms
+# were ended at that cap. On DeepSeek Flash a form at the whole default cap costs well under a dollar, so these sites now get
+# the settings like any other, with their older large readings cut to keep each turn small.
+ACCOUNT_SITES = frozenset({"workday", "oracle", "eightfold", "icims", "successfactors", "taleo", "avature", "phenom", "brassring", "ukg", "dayforce"})
 
 
 def limits_for(vendor: str, turns: int, tokens: int) -> Limits:
-    """The limits of a form on `vendor`'s site: the settings, and for Workday and the other sites behind a sign-in the lower of
-    them and that site's (WORKDAY_LIMITS, ACCOUNT_SITE_LIMITS)."""
-    cap = WORKDAY_LIMITS if vendor == "workday" else ACCOUNT_SITE_LIMITS if vendor in ACCOUNT_SITES else None
-    if cap is not None:
-        return Limits(min(turns, cap.turns), min(tokens, cap.tokens), trim=True)
-    return Limits(turns, tokens)
+    """The limits of a form on `vendor`'s site: the settings, with older readings cut on Workday and the other sites behind
+    a sign-in (ACCOUNT_SITES)."""
+    return Limits(turns, tokens, trim=vendor in ACCOUNT_SITES)
 
 
 LIMITS: ContextVar[Limits | None] = ContextVar("aihawk_form_limits", default=None)
@@ -836,7 +829,11 @@ async def fill_form(
     mark: str | None = None
     while True:
         if watch.turns >= limits.turns or sent >= limits.tokens:
-            why = f"Stopped after {watch.turns} turns and {sent:,} tokens: a form this long is left for you to fill."
+            hit = f"the cap of {limits.turns} turns" if watch.turns >= limits.turns else f"the cap of {limits.tokens:,} tokens"
+            why = (
+                f"Stopped after {watch.turns} turns and {sent:,} tokens, at {hit} (max_form_turns and max_form_tokens in aihawk.yaml): "
+                "a form this long is left for you to fill."
+            )
             return _blocked(why, TOO_LONG_A_FORM, watch.turns)
         asked = time.monotonic()
         response = await patiently(lambda: chat(client, model=model, messages=messages, tools=[*tools, finish_tool()]))
