@@ -17,10 +17,18 @@ from aihawk.plugins import PluginError
 @click.command()
 @click.version_option(__version__)
 @click.option("--usage", is_flag=True, help="Print the tokens and the cost of the model calls so far, and exit.")
+@click.option(
+    "--profile", "master", metavar="FILE", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Keep FILE as your master profile (every skill, role, project and achievement; .md, .txt, .yaml, .json, .docx or .pdf), "
+    "which tailored resumes draw from beside your CV, and exit.",
+)
 @click.option("--record", "record_url", metavar="URL", help="Open URL in the browser and save each page as you fill the form yourself (no AI). Stop before Submit.")
 @click.argument("resume", required=False, type=click.Path(exists=True, dir_okay=False, path_type=Path))
-def main(resume: Path | None, usage: bool, record_url: str | None) -> None:
+def main(resume: Path | None, usage: bool, record_url: str | None, master: Path | None) -> None:
     """Give it your resume, get the jobs that fit, select them and apply."""
+    if master:
+        _import_master(master)
+        return
     if record_url:
         _record(record_url)
         return
@@ -39,6 +47,15 @@ def main(resume: Path | None, usage: bool, record_url: str | None) -> None:
     from aihawk.tui import AIHawk
 
     AIHawk(default_home().resolve(), resume.resolve() if resume else None).run()
+
+
+def _import_master(path: Path) -> None:
+    from aihawk.config import load_config
+    from aihawk.master import import_master
+
+    kept, found = import_master(load_config(default_home().resolve()), path.resolve())
+    sections = len({item.section for item in found if item.section})
+    click.echo(f"Master profile kept: {len(found)} lines under {sections} headings, in {kept}. Tailored resumes draw from it from now on.")
 
 
 def _record(url: str) -> None:

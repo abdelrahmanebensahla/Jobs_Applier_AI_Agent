@@ -47,6 +47,30 @@ An endpoint that refuses a JSON schema for an answer (DeepSeek documents only pl
 
 Press `t` on a job. The forms model rewrites your resume for that posting: it may reorder, leave out and rephrase what your CV says, in the posting's words where your CV says the same thing, and nothing else. Each draft is then checked against your CV: a skill, a number, a tool or product name, a missing keyword the posting asked for, a changed job title, company, date or school, or a changed contact detail that your CV does not state refuses the draft, and the next one is told why. A draft that passes is scored again by the decision model; the drafts stop when the fit is 85% sure, stops rising, or after three. If no draft passes, your own CV goes with the job.
 
+Before the check, a draft is held to your CV where nothing may change: your name and contacts, and each job, school and project the draft names written as your CV writes them (a draft that drops the en dash from a project's name, or rewrites a job's dates, is set right, not refused). A job the draft made up is dropped. A capitalised word the posting itself writes in lower case ("Software") is a plain word, not a claim; a plural your CV writes in the singular ("APIs" for "API") is stated.
+
+### Your master profile
+
+A one-page CV leaves things out. Give AIHawk a master profile holding all of it, once: every skill, tool, role, project, achievement, certification and school. Run `aihawk --profile FILE`, or press `p` in the app and give the file. Markdown or text with headings and bullets works best:
+
+```markdown
+# Skills
+- Python, TypeScript, SQL
+- Terraform, Kubernetes
+
+# Experience
+## Data Engineer · Initech · Milan · 2016-2018
+- Moved 40 pipelines to Kubernetes.
+
+# Projects
+## Payments platform
+- Built a payments ledger in Go.
+```
+
+YAML and JSON work in any shape (keys become headings, lists bullets, an entry with a title and a company a heading of its own), and so do a .docx or a PDF with text. It is kept as `data/profile/master-profile.md` in your AIHawk folder, never in this repository; giving another file replaces it.
+
+For each posting, the items that share most words with it (and with what the fit found it asks for) are chosen by counting words, with no model call, up to about 6,000 characters; a smaller profile goes whole. The rewrite may bring them in: a skill, a bullet under its job or project, a project, or a job with its title, company and dates. The check accepts what your master profile states as it accepts what your CV states, and refuses anything neither states.
+
 The PDF is typeset by [tectonic](https://tectonic-typesetting.github.io/en-US/install.html), which you install once; its first PDF fetches the LaTeX packages it needs. It is kept in `data/cvs/tailored/`, and it is the CV attached to that job's application. `i` shows its fit and where it is. Every resume made is kept in the `resume_variants` table of `data/jobs.db`.
 
 The resume is always exactly one page, with nothing past its margins. After each PDF is made, its page count and the TeX log are checked; one that does not fit is set again tighter (the template's own 11pt type and 0.7in margins down to 10pt and 0.5in, with less space between parts), and at the tightest the least relevant lines are left out, from the end of the longest lists first, until it fits. Every job and school stays. A resume that cannot fit even then is refused, never sent; the tailored resume kept with the job is the one on the page. A job the model lists twice is refused by the check and shown once on the page; skills written as `Languages: Python, Go` are shown one labelled line each.

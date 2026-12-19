@@ -25,6 +25,7 @@ from aihawk.config import MAX_BROWSERS, ConfigError, key_page, key_variable, pro
 from aihawk.database import DatabaseError
 from aihawk.library import LibraryError, Stopped
 from aihawk.llm import account_problem, error_name, explain, not_answering, refused
+from aihawk.master import import_master, master_text
 from aihawk.readiness import browser_blockers
 from aihawk.scoring import NotAnswering
 from aihawk.screens import (
@@ -146,6 +147,9 @@ RESUME_REMEMBERED = "press r: your resume is remembered."
 MAIL_LATER = "Mail left for later: e, then Your mail."
 MAIL_NAMES = {"gmail": "Gmail", "outlook": "Outlook"}
 RESUME_HINT = "PDF, .docx or text · Enter reads it · Esc later"
+MASTER_QUESTION = "Where is your master profile? Every skill, tool, role, project and achievement you have: tailored resumes draw from it."
+MASTER_HINT = "Markdown, text, YAML, JSON, .docx or PDF · Enter reads it · Esc later"
+MASTER_TIP = " Press p to give a master profile of all your skills and experience: tailoring can then bring in more than the CV holds."
 MAIL_UNREADABLE = "Only Gmail and Outlook can be read for now; the rest works without."
 SENDING = "Applications are being sent: wait for them to finish."
 # Shown in place of the list while the key is left for later, and until one is given.
@@ -202,6 +206,8 @@ class AIHawk(App[None]):
         Binding("space", "toggle", "Select"),
         Binding("i", "details", "Details"),
         Binding("t", "tailor", "Tailor"),
+        # p gives the master profile tailored resumes draw from; out of the footer, which has no room, and named where it helps.
+        Binding("p", "master_profile", show=False),
         Binding("a", "apply", "Apply"),
         Binding("s", "sent", "Sent"),
         Binding("o", "open_link", show=False),
@@ -940,13 +946,36 @@ class AIHawk(App[None]):
     @work(group="tailor")
     async def tailor_for(self, item: Stored) -> None:
         company = clipped(item.job.company, 40).plain
-        self.say(f"Tailoring your resume for {company}: a few drafts, each checked against your CV…")
+        mastered = bool(master_text(self.session.config))
+        source = "your CV and master profile" if mastered else "your CV"
+        self.say(f"Tailoring your resume for {company}: a few drafts, each checked against {source}…")
         try:
             variant = await self.session.tailor(item, self.say)
         except Exception as error:  # noqa: BLE001  Said on the screen, as in start.
             self.failed(error, step="press t to try again.")
             return
-        self.say(tailored_line(company, item.score, variant), replace=True)
+        self.say(tailored_line(company, item.score, variant) + ("" if mastered else MASTER_TIP), replace=True)
+
+    def action_master_profile(self) -> None:
+        self.give_master()
+
+    @work(exclusive=True, group="master")
+    async def give_master(self) -> None:
+        """The master profile the person names, read and kept on this computer; tailored resumes draw from it from then on."""
+        def missing(answer: str) -> str | None:
+            return "No file at that path." if answer and not self.as_path(answer).is_file() else None
+
+        answer = await self.push_screen_wait(TextPrompt(MASTER_QUESTION, placeholder=RESUME_PLACEHOLDER, hint=MASTER_HINT, check=missing))
+        if not answer:
+            self.say("Your master profile was not changed.")
+            return
+        try:
+            _, found = await asyncio.to_thread(import_master, self.session.config, self.as_path(answer))
+        except ConfigError as error:
+            self.say(str(error))
+            return
+        sections = len({item.section for item in found if item.section})
+        self.say(f"Master profile kept: {len(found)} lines under {sections} headings. Tailored resumes draw from it now: press t on a job.")
 
     def action_open_link(self) -> None:
         item = self.current()
