@@ -57,6 +57,9 @@ ANY_WALLED = "*"
 # and replayed with no model on every company on that vendor (replay.py). The rest wait for the person.
 DEFAULT_WALLED = {ANY_WALLED: "needs_you", "workday": "try", "oracle": "try", "eightfold": "try"}
 MAX_BROWSERS = 8
+# The screen's colours: AIHawk's own dark and light themes, then some of Textual's.
+DEFAULT_THEME = "hawk"
+THEMES = ("hawk", "hawk-light", "nord", "gruvbox", "tokyo-night", "catppuccin-mocha", "dracula", "textual-light")
 MAX_REVIEW_MINUTES = 240
 
 # The variable each provider's key is read from, when it is not PROVIDER_API_KEY.
@@ -191,6 +194,8 @@ class Config:
     # A site that wants its own sign-in before its form, by its name in WALLED_NAMES ("*" for the others): needs_you (not
     # opened, listed for the person) or try.
     walled_sites: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_WALLED))
+    # The colours of the screen: one of THEMES, chosen in Settings.
+    theme: str = DEFAULT_THEME
 
     @property
     def review_wait(self) -> int:
@@ -397,6 +402,14 @@ def _vision(value: object) -> bool | None:
     raise ConfigError(f"vision must be auto, on or off, not {value!r}")
 
 
+def _theme(value: object) -> str:
+    if value is None or value == "":
+        return DEFAULT_THEME
+    if not isinstance(value, str) or value.strip() not in THEMES:
+        raise ConfigError(f"theme must be one of {', '.join(THEMES)}, not {value!r}")
+    return value.strip()
+
+
 def _bases(value: object) -> dict[str, str]:
     if value in (None, ""):
         return {}
@@ -545,6 +558,7 @@ def load_config(workspace: Path) -> Config:
         auto_approve=_flag(raw.get("auto_approve", False), "auto_approve"),
         headless=_flag(raw.get("headless", False), "headless"),
         strict_answers=_flag(raw.get("strict_answers", False), "strict_answers"),
+        theme=_theme(raw.get("theme")),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),

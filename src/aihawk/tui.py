@@ -7,6 +7,7 @@ import math
 import time
 import webbrowser
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar
 
@@ -15,13 +16,14 @@ from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal
+from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
+from textual.theme import Theme
 from textual.widgets import DataTable, Footer, Input, Static
 
 from aihawk import errors
 from aihawk.apply import MAILBOXES, Outcome, Review, Verdict, mail_provider, site_of, why_not_sent
-from aihawk.config import MAX_BROWSERS, ConfigError, key_page, key_variable, provider_name
+from aihawk.config import DEFAULT_THEME, MAX_BROWSERS, MAX_REVIEW_MINUTES, THEMES, ConfigError, key_page, key_variable, provider_name
 from aihawk.database import DatabaseError
 from aihawk.library import LibraryError, Stopped
 from aihawk.llm import account_problem, error_name, explain, not_answering, refused
@@ -31,6 +33,7 @@ from aihawk.screens import (
     WIDE_ENOUGH,
     Choice,
     Confirm,
+    Help,
     JobDetails,
     ReviewForm,
     Rows,
@@ -43,6 +46,8 @@ from aihawk.screens import (
     TextPrompt,
     UsageView,
     clipped,
+    preview_text,
+    score_colour,
     tailored_line,
 )
 from aihawk.session import Session
@@ -65,6 +70,37 @@ def window_count(answer: str) -> str | None:
     return f"Type a whole number from 1 to {MAX_BROWSERS}, like 3."
 
 
+def whole_from(low: int, high: int, example: int, zero: str = "") -> Callable[[str], str | None]:
+    """A check for a whole number from `low` to `high`, said with an example; an empty answer goes back to the default."""
+
+    def check(answer: str) -> str | None:
+        if not answer or (answer.isdigit() and low <= int(answer) <= high):
+            return None
+        return f"Type a whole number from {low} to {high}, like {example}." + (f" {zero}" if zero else "")
+
+    return check
+
+
+def pace(answer: str) -> str | None:
+    """Words a minute: 0 for at once, or 10 to 140."""
+    if not answer or (answer.isdigit() and (answer == "0" or 10 <= int(answer) <= 140)):
+        return None
+    return "Type 0 to type at once, or a pace from 10 to 140 words a minute."
+
+
+def short_pace(answer: str) -> str | None:
+    if not answer or (answer.isdigit() and (answer == "0" or 10 <= int(answer) <= 300)):
+        return None
+    return "Type 0 for the same pace as the rest, or 10 to 300 words a minute."
+
+
+def model_name(answer: str) -> str | None:
+    """A model as LiteLLM names it, provider/model; an empty answer goes back to the default."""
+    if not answer or ("/" in answer and " " not in answer.strip() and not answer.startswith("/") and not answer.endswith("/")):
+        return None
+    return "Write it as provider/model, like deepseek/deepseek-chat or anthropic/claude-sonnet-5-5."
+
+
 # What each setting asks, and what makes an answer wrong.
 SETTING_QUESTIONS = {
     "places": ("Where (cities or countries, separated by commas)", None),
@@ -72,6 +108,53 @@ SETTING_QUESTIONS = {
     "max_age_days": ("Posted within (days)", whole_days),
     "max_browsers": (f"Browser windows at once (1 to {MAX_BROWSERS})", window_count),
     "max_per_site": (f"Windows on one site's forms at once, such as Ashby or Workday (1 to {MAX_BROWSERS})", window_count),
+    "review_minutes": (f"Minutes a filled form waits for you before it is skipped (0 to {MAX_REVIEW_MINUTES}; 0 sends without asking)", whole_from(0, MAX_REVIEW_MINUTES, 15)),
+    "typing_wpm": ("Typing pace in words a minute (0 types at once, or 10 to 140)", pace),
+    "short_typing_wpm": ("Pace for short fields such as a name or an email (0 for the same, or 10 to 300)", short_pace),
+    "max_typed_chars": ("Longest answer typed into a field, in characters (0 for no limit)", whole_from(0, 100_000, 300)),
+    "max_form_turns": ("Most model turns one form may take (5 to 500)", whole_from(5, 500, 40)),
+    "model": ("Model that fills the forms, as provider/model (empty for the default)", model_name),
+    "quick_model": ("Model for the search plan and short calls, as provider/model (empty for the default)", model_name),
+    "decision_model": ("Model that scores each job, as provider/model (empty for the default)", model_name),
+}
+# The settings whose answer is a list: a pasted list of lines comes in joined with commas.
+LIST_SETTINGS = {"places", "exclude"}
+# The settings that change which models run: a new provider's key may be needed, so the start runs again after.
+MODEL_SETTINGS = {"model", "quick_model", "decision_model"}
+# The group each setting is shown in, in order, and what each does, said under the table when it is highlighted.
+SETTING_GROUPS = {
+    "places": "Search", "exclude": "Search", "max_age_days": "Search",
+    "auto_approve": "Sending", "review_minutes": "Sending", "strict_answers": "Sending",
+    "max_browsers": "Browser", "max_per_site": "Browser", "headless": "Browser", "typing_wpm": "Browser", "short_typing_wpm": "Browser",
+    "max_typed_chars": "Browser", "max_form_turns": "Browser",
+    "model": "AI", "quick_model": "AI", "decision_model": "AI", "vision": "AI", "key": "AI",
+    "resume": "You", "answers": "You", "mail": "You", "folder": "You",
+    "theme": "Look",
+}
+SETTING_NOTES = {
+    "places": "Cities or countries, separated by commas. A pasted list of lines is joined for you. Changing it searches again.",
+    "exclude": "Whole words: a job whose title has one is left out. Changing it searches again.",
+    "max_age_days": "How many days back the search looks. The database holds about 30.",
+    "auto_approve": "On: filled forms are sent without the review. A form AIHawk cannot finish still stops unsent.",
+    "review_minutes": "How long a filled form waits for your Enter before it is skipped, unsent.",
+    "strict_answers": "On: a required field your CV and answers do not answer stops the form, instead of a plausible guess.",
+    "max_browsers": "Browser windows applying at once, each to its own job. Fewer open when memory is low.",
+    "max_per_site": "Windows on one vendor's forms at once (Greenhouse, Lever, Workday...). More is faster, and more visible to that site.",
+    "headless": "On: applications run with no window. A few sites refuse a hidden browser.",
+    "typing_wpm": "0 types every answer at once, the fastest. 10 to 140 types at that pace with a person's rhythm.",
+    "short_typing_wpm": "The pace for names, emails, phone numbers and links, when typing_wpm is not 0.",
+    "max_typed_chars": "The longest text typed into one field. The model writes a shorter answer past it.",
+    "max_form_turns": "A form still unfinished after this many model turns is left for you, unsent.",
+    "model": "Fills the forms. Any provider LiteLLM knows: deepseek/deepseek-chat, anthropic/claude-sonnet-5-5, ollama/qwen3:14b...",
+    "quick_model": "Writes the search plan from your CV, and other short calls.",
+    "decision_model": "Scores each job against your CV, ten at a time. Cheap and fast is right here.",
+    "vision": "Whether the forms model sees screenshots: auto asks LiteLLM; off reads the page as text (DeepSeek and most local models).",
+    "key": "The key for your AI provider, kept in keys.yaml in your folder. An environment variable wins over it.",
+    "resume": "A new resume is a new search: jobs not applied to give way to the new one's.",
+    "answers": "What forms are told beyond your CV: phone, links, sponsorship, notice period and anything you add.",
+    "mail": "The inbox AIHawk reads for the codes some sites email you.",
+    "folder": "Opens the folder with your settings, CV, store and browser profile.",
+    "theme": "The screen's colours. Enter goes to the next theme, and the screen changes at once.",
 }
 # The names a site filter shows, where a vendor's own spelling is not its key with a capital.
 SITE_NAMES = {
@@ -162,6 +245,36 @@ SPEED_AFTER = 3
 MARK_COLOURS = {"submitted": "green", "unconfirmed": "yellow", "refused": "red", "blocked": "red", "failed": "red"}
 
 
+# AIHawk's own colours: a dark slate with an amber accent, and its light twin. Textual's themes are offered beside them.
+HAWK_THEMES = (
+    Theme(
+        name="hawk", dark=True, primary="#E0A040", secondary="#5FA8D3", accent="#F2C46D", foreground="#D8DEE6",
+        background="#13161B", surface="#1B1F26", panel="#222833", success="#5BBF7A", warning="#E3B341", error="#E5534B",
+    ),
+    Theme(
+        name="hawk-light", dark=False, primary="#A8650F", secondary="#1F6FA3", accent="#B5761A", foreground="#1E232B",
+        background="#F7F5F0", surface="#FFFFFF", panel="#ECE8DF", success="#2F8A4C", warning="#A87A00", error="#C0392B",
+    ),
+)
+# The preview beside the list shows by itself from this width; p shows it from WIDE_ENOUGH, or hides it.
+PREVIEW_FROM = 160
+PREVIEW_WIDTH = 46
+# How the list can be narrowed by what was done with a job: each choice's key and the words shown.
+STATUS_CHOICES = [("all", "Every job"), ("untried", "Not tried yet"), ("selected", "Selected"), ("tried", "Tried (sent or not)")]
+STATUS_WORDS = {"untried": "not tried", "selected": "selected", "tried": "tried"}
+
+
+def lowest_score(answer: str) -> str | None:
+    """A score from 1 to 5, decimals allowed; an empty answer shows every score."""
+    if not answer:
+        return None
+    try:
+        value = float(answer.replace(",", "."))
+    except ValueError:
+        return "Type a score from 1 to 5, like 3.5."
+    return None if 0 <= value <= 5 else "Type a score from 1 to 5, like 3.5."
+
+
 class Pages(Rows):
     """The jobs' table, a page at a time. Only the side arrows turn pages: going down or up stays on the page, its last
     row and its first are where it ends."""
@@ -177,23 +290,33 @@ class AIHawk(App[None]):
     # The footer of 80 columns has room for the keys only; with the palette's key, it hid Quit.
     ENABLE_COMMAND_PALETTE = False
     CSS = """
+    Screen { background: $background; }
     #top { height: 1; background: $primary; color: $text; }
     #heading { width: 1fr; padding: 0 1; text-style: bold; }
     #count { width: auto; padding: 0 1; }
-    #jobs { height: 1fr; }
+    #filters { height: 1; padding: 0 1; background: $boost; color: $accent; display: none; }
+    #body { height: 1fr; }
+    #jobs { height: 1fr; width: 1fr; }
+    #jobs > .datatable--header { text-style: bold; color: $text-muted; background: $panel; }
+    #jobs > .datatable--cursor { background: $primary 35%; }
+    #preview-box { width: 46; height: 1fr; border-left: tall $primary 50%; padding: 0 1; display: none; }
     #no-key { height: 1fr; content-align: center middle; text-align: center; padding: 0 2; }
     #windows { height: auto; max-height: 10; border-top: solid $primary; padding: 0 1; display: none; }
-    #log { height: 4; border-top: solid $primary; padding: 0 1; scrollbar-size-vertical: 0; }
+    #log { height: 5; border-top: solid $primary 50%; padding: 0 1; scrollbar-size-vertical: 0; border-title-color: $text-muted; }
     ModalScreen { align: center middle; background: $background 60%; }
-    #dialog { width: 80%; max-width: 100; height: auto; max-height: 85%; padding: 1 2; background: $surface; border: thick $primary; }
-    #wide { width: 95%; height: auto; max-height: 85%; padding: 1 2; background: $surface; border: thick $primary; }
-    #sent, #settings, #choices { height: auto; max-height: 24; }
+    #dialog { width: 80%; max-width: 100; height: auto; max-height: 85%; padding: 1 2; background: $surface; border: round $primary; border-title-color: $primary; border-title-style: bold; }
+    #wide { width: 95%; height: auto; max-height: 85%; padding: 1 2; background: $surface; border: round $primary; border-title-color: $primary; border-title-style: bold; }
+    #sent, #choices { height: auto; max-height: 24; }
+    #settings { height: auto; max-height: 60vh; }
     #question { text-style: bold; margin-bottom: 1; }
     #summary { height: auto; max-height: 24; margin: 1 0; }
     #fields { height: auto; max-height: 30; margin: 1 0; }
-    #reader { width: 90%; max-width: 110; height: 90%; padding: 1 2; background: $surface; border: thick $primary; }
+    #reader { width: 90%; max-width: 110; height: 90%; padding: 1 2; background: $surface; border: round $primary; }
     #reader #question { margin-bottom: 0; }
     #text { height: 1fr; margin: 1 0; }
+    #note { margin-top: 1; color: $text; }
+    Input { border: tall $primary 40%; }
+    Input:focus { border: tall $primary; }
     .hint { color: $text-muted; }
     #problem { color: $error; }
     """
@@ -217,7 +340,12 @@ class AIHawk(App[None]):
         # After Quit: on a screen of 80 columns the footer has no room for them, and Quit must stay in sight.
         Binding("f5", "refresh_listings", "Refresh"),
         Binding("ctrl+r", "refresh_listings", show=False),
-        Binding("f", "filter_site", "Site"),
+        Binding("f", "filters", "Filter"),
+        Binding("question_mark", "help", "Keys", key_display="?"),
+        Binding("slash", "search", show=False),
+        Binding("x", "clear_filters", show=False),
+        Binding("p", "toggle_preview", show=False),
+        Binding("ctrl+a", "select_page", show=False),
         # Textual's own Ctrl+C only says "press ctrl+q", and an input under it copies: at any prompt Ctrl+C now leaves.
         Binding("ctrl+c", "leave", show=False, priority=True),
     ]
@@ -277,6 +405,14 @@ class AIHawk(App[None]):
         self.site: str | None = None
         self.view: list[str] = []
         self.view_page = 0
+        # The other filters: words to find in the company, role or place; the lowest score shown; what was done with the job
+        # (STATUS_CHOICES); and remote jobs only. With any of them, or a site, the list is the view, as with a site alone.
+        self.text = ""
+        self.min_score: float | None = None
+        self.status = "all"
+        self.remote = False
+        # The preview beside the list: None shows it on a wide screen by itself, True or False as p last said.
+        self.preview: bool | None = None
 
     def compose(self) -> ComposeResult:
         # What is being looked for, and on the right, out of the way, how many jobs the list holds: nothing else about
@@ -284,14 +420,23 @@ class AIHawk(App[None]):
         with Horizontal(id="top"):
             yield Static("AIHawk", id="heading", markup=False)
             yield Static("", id="count", markup=False)
-        yield Pages(id="jobs", cursor_type="row", zebra_stripes=True)
+        yield Static("", id="filters", markup=False)
+        with Horizontal(id="body"):
+            yield Pages(id="jobs", cursor_type="row", zebra_stripes=True)
+            with VerticalScroll(id="preview-box"):
+                yield Static("", id="preview")
         yield Static("", id="windows", markup=False)
         yield Static(NO_KEY, id="no-key", markup=False)
         # min_width=1: RichLog wraps at 78 columns by default, under its own scrollbar, so the last words were hidden.
-        yield Said(id="log", wrap=True, min_width=1, markup=False)
+        log = Said(id="log", wrap=True, min_width=1, markup=False)
+        log.border_title = "Activity"
+        yield log
         yield Footer()
 
     def on_mount(self) -> None:
+        for theme in HAWK_THEMES:
+            self.register_theme(theme)
+        self.use_theme(self.session.config.theme)
         self.query_one(DataTable).focus()
         self.show_heading()
         self.show_key_needed(False)
@@ -304,9 +449,27 @@ class AIHawk(App[None]):
         # The event's size: the app's own still says the old one here, and the columns were cut for the screen before.
         self.fit_columns(event.size.width)
 
+    def use_theme(self, name: str) -> None:
+        """The screen's colours, a theme of THEMES; one Textual does not have falls back to AIHawk's own."""
+        try:
+            self.theme = name if name in THEMES else DEFAULT_THEME
+        except Exception:  # noqa: BLE001  A theme this Textual lacks leaves the screen in AIHawk's own colours.
+            self.theme = DEFAULT_THEME
+
+    def preview_shown(self, width: int) -> bool:
+        """Whether the preview stands beside the list at this width: by itself from PREVIEW_FROM, or from WIDE_ENOUGH when p asked."""
+        if self.preview is None:
+            return width >= PREVIEW_FROM
+        return self.preview and width >= WIDE_ENOUGH
+
     def fit_columns(self, width: int | None = None) -> None:
-        """The columns for this screen's width: all of them from WIDE_ENOUGH up, and below it no location, which the details show."""
+        """The columns for this screen's width: all of them from WIDE_ENOUGH up, and below it no location, which the details show.
+        The preview, when it shows, takes its share first."""
         width = width or self.size.width
+        shown = self.preview_shown(width)
+        self.query_one("#preview-box").display = shown
+        if shown:
+            width -= PREVIEW_WIDTH
         if width == self.columns_for:
             return
         self.columns_for = width
@@ -329,7 +492,7 @@ class AIHawk(App[None]):
             return self.session.needs_resume()
         if action == "add_key":
             return self.waiting_for_key
-        if action in ("toggle", "details", "apply", "refresh_listings", "filter_site"):
+        if action in ("toggle", "details", "apply", "refresh_listings", "filter_site", "filters"):
             return not self.session.needs_resume() and not self.waiting_for_key
         return True
 
@@ -380,7 +543,7 @@ class AIHawk(App[None]):
         # One sign, or none: selected, or how it went when tried. Why is in the applications, on s.
         selected = item.job.id in self.selected
         mark = Text("●" if selected else SENT_MARKS.get(item.status, ""), style="bold " + ("green" if selected else MARK_COLOURS.get(item.status, "green")))
-        score = f"{item.score:.1f}" if item.score is not None else "-"
+        score = Text(f"{item.score:.1f}", style=score_colour(item.score)) if item.score is not None else Text("-", style="dim")
         # Text, because a string cell is read as markup, and a posting's words are a source's: "[/x] Engineer" would stop the screen.
         words = (item.job.company, item.job.title, *([item.job.location] if self.with_location else []))
         return (mark, score, *(clipped(word, width) for word, width in zip(words, self.word_widths, strict=False)))
@@ -404,6 +567,7 @@ class AIHawk(App[None]):
         ids = [item.job.id for item in page]
         if current in ids:
             table.move_cursor(row=ids.index(current))
+        self.show_preview()
 
     def show_count(self) -> None:
         """On the right of the heading: the page, how many jobs AIHawk looks through, and how many are selected."""
@@ -411,16 +575,16 @@ class AIHawk(App[None]):
         total = self.session.database_jobs
         found = f"{total:,} job" + ("" if total == 1 else "s") if total else ""
         chosen = f"{len(self.selected)} selected" if self.selected else ""
-        if self.site is not None:
+        if self.narrowed():
             pages = max(1, math.ceil(len(self.view) / PAGE))
-            where = f"{site_name(self.site)}: page {self.view_page + 1} of {pages}"
+            where = f"{self.filter_words()}: page {self.view_page + 1} of {pages}"
             self.query_one("#count", Static).update(" · ".join(part for part in (where, chosen) if part))
             return
         self.query_one("#count", Static).update(" · ".join(part for part in (f"Page {self.page + 1}" if self.pages else "", found, chosen) if part))
 
     def shown_ids(self) -> list[str]:
         """The ids on the page shown: a page of the site's jobs while the list is narrowed to one, else the page as it was made."""
-        if self.site is not None:
+        if self.narrowed():
             return self.view[self.view_page * PAGE : (self.view_page + 1) * PAGE]
         return self.pages[self.page] if self.pages else []
 
@@ -826,7 +990,7 @@ class AIHawk(App[None]):
         shown = self.pages[0] if self.pages else []
         table = self.query_one(DataTable)
         # While the list is narrowed to a site, the cursor is on that site's page, not on this one.
-        row = table.cursor_row if table.row_count and self.site is None else 0
+        row = table.cursor_row if table.row_count and not self.narrowed() else 0
         held = [job_id for job_id in shown[: row + 1] if job_id in rank] if row > 0 else []
         chosen = [job_id for job_id in self.selected if job_id in rank and job_id not in held]
         taken = {*held, *chosen}
@@ -858,15 +1022,15 @@ class AIHawk(App[None]):
     def turn(self, step: int) -> None:
         """To the page before or after, on its first row. A page not ready yet opens once it is; the line below says how
         far it is."""
-        if self.site is not None:
-            # The site's jobs are all scored already: its pages are there, and turning them asks the model for nothing.
+        if self.narrowed():
+            # The view's jobs are all scored already: its pages are there, and turning them asks the model for nothing.
             target = self.view_page + step
             if 0 <= target < math.ceil(len(self.view) / PAGE):
                 self.view_page = target
                 self.refresh_jobs()
                 self.query_one(DataTable).move_cursor(row=0)
             elif target > 0:
-                self.say(f"No more {site_name(self.site)} jobs. Press f for every site.", again=True)
+                self.say(f"No more {self.filter_words()} jobs. Press {'f for every site' if self.only_site() else 'x for every job'}.", again=True)
             return
         target = self.page + step
         if target < 0:
@@ -994,6 +1158,9 @@ class AIHawk(App[None]):
     async def choose_site(self) -> None:
         """The list narrowed to one application site, picked from the sites of the scored jobs with how many each has; the
         first answer shows every site again."""
+        await self.pick_site()
+
+    async def pick_site(self, apply: bool = True) -> None:
         counts: dict[str, int] = {}
         scored = [item for item in self.session.store.all() if item.score is not None]
         for item in scored:
@@ -1007,20 +1174,191 @@ class AIHawk(App[None]):
         choice = await self.push_screen_wait(Choice("Which application site?", now, options, "Enter shows it · Esc keeps the list as it is"))
         if choice is None:
             return
-        self.show_site(None if choice == ALL_SITES else choice)
+        site = None if choice == ALL_SITES else choice
+        if apply:
+            self.show_site(site)
+        else:
+            self.site = site
 
     def show_site(self, site: str | None) -> None:
         """The list narrowed to `site`, on its first page, or every site again, on the page that was shown."""
         self.site = site
-        self.view = self.site_jobs(site) if site is not None else []
-        self.view_page = 0
-        self.refresh_jobs()
-        self.query_one(DataTable).move_cursor(row=0)
+        self.apply_filters(quiet=True)
         if site is None:
-            self.say("Showing every site.", again=True)
+            self.say("Showing every site." if not self.narrowed() else f"Showing {len(self.view):,} {self.filter_words()} jobs.", again=True)
         else:
             count = len(self.view)
-            self.say(f"Showing {count:,} {site_name(site)} job{'' if count == 1 else 's'}. Press f for every site.", again=True)
+            self.say(f"Showing {count:,} {self.filter_words()} job{'' if count == 1 else 's'}. Press f for every site.", again=True)
+
+    # Filters: the list narrowed to the scored jobs that pass them all, best first, read from the store with no model asked.
+
+    def narrowed(self) -> bool:
+        return self.site is not None or bool(self.text) or self.min_score is not None or self.status != "all" or self.remote
+
+    def only_site(self) -> bool:
+        return self.site is not None and not self.text and self.min_score is None and self.status == "all" and not self.remote
+
+    def filter_words(self) -> str:
+        """The filters in force, in a few words: Greenhouse · score 3.5+ · "python" · not tried · remote."""
+        parts = [site_name(self.site)] if self.site is not None else []
+        if self.min_score is not None:
+            parts.append(f"score {self.min_score:g}+")
+        if self.text:
+            parts.append(f'"{self.text}"')
+        if self.status != "all":
+            parts.append(STATUS_WORDS[self.status])
+        if self.remote:
+            parts.append("remote")
+        return " · ".join(parts)
+
+    def passes(self, item: Stored) -> bool:
+        if item.score is None:
+            return False
+        if self.site is not None and site_key(item) != self.site:
+            return False
+        if self.min_score is not None and item.score < self.min_score:
+            return False
+        job = item.job
+        if self.text:
+            haystack = f"{job.company} {job.title} {job.location}".lower()
+            if not all(word in haystack for word in self.text.lower().split()):
+                return False
+        if self.remote and "remote" not in f"{job.title} {job.location}".lower():
+            return False
+        tried = item.status in MARK_COLOURS
+        if self.status == "untried" and (tried or job.id in self.selected):
+            return False
+        if self.status == "tried" and not tried:
+            return False
+        return not (self.status == "selected" and job.id not in self.selected)
+
+    def matching(self) -> list[str]:
+        """The scored jobs that pass every filter, the best first."""
+        return [item.job.id for item in self.session.store.all() if self.passes(item)]
+
+    def apply_filters(self, quiet: bool = False) -> None:
+        """The view made again from the filters, on its first page, and the bar under the heading that names them."""
+        narrowed = self.narrowed()
+        self.view = self.matching() if narrowed else []
+        self.view_page = 0
+        bar = self.query_one("#filters", Static)
+        bar.update(f"Filtered: {self.filter_words()} · {len(self.view):,} job{'' if len(self.view) == 1 else 's'} · f changes · x clears" if narrowed else "")
+        bar.display = narrowed
+        self.refresh_jobs()
+        self.query_one(DataTable).move_cursor(row=0)
+        self.show_preview()
+        if not quiet:
+            if narrowed:
+                count = len(self.view)
+                self.say(f"Showing {count:,} job{'' if count == 1 else 's'}: {self.filter_words()}. Press x for every job.", again=True)
+            else:
+                self.say("Showing every job.", again=True)
+
+    def action_filters(self) -> None:
+        self.edit_filters()
+
+    def filter_rows(self) -> list[tuple[str, str, str]]:
+        return [
+            ("text", "Search", f'"{self.text}"' if self.text else "any company, role or place (/ from the list)"),
+            ("min_score", "Lowest score", f"{self.min_score:g}" if self.min_score is not None else "any"),
+            ("site", "Application site", site_name(self.site) if self.site is not None else "every site"),
+            ("status", "Show", dict(STATUS_CHOICES)[self.status]),
+            ("remote", "Remote only", "on" if self.remote else "off"),
+            ("clear", "Clear every filter", ""),
+        ]
+
+    @work(exclusive=True, group="site")
+    async def edit_filters(self) -> None:
+        """The filters, one row each: Enter changes a row, Esc applies them and goes back to the list."""
+        notes = {
+            "text": "Words that must all be in the company, the role or the place. Empty shows every job.",
+            "min_score": "Hides jobs scored below this, from 1 to 5. Empty shows every score.",
+            "site": "Only the jobs whose form is on one application site, such as Greenhouse or Workday.",
+            "status": "Only jobs not tried yet, only the selected ones, or only those tried already.",
+            "remote": "Only jobs whose role or place says remote.",
+            "clear": "Every filter off: the whole list again.",
+        }
+        while (choice := await self.push_screen_wait(Settings(self.filter_rows(), title="Filters", notes=notes, hint="Enter changes it · Esc shows the list"))) is not None:
+            if choice == "text":
+                answer = await self.push_screen_wait(TextPrompt("Find jobs with these words", value=self.text, placeholder="python remote", hint="Enter finds · empty shows every job · Esc goes back", title="Filters"))
+                if answer is not None:
+                    self.text = answer.strip()
+            elif choice == "min_score":
+                now = f"{self.min_score:g}" if self.min_score is not None else ""
+                answer = await self.push_screen_wait(TextPrompt("Lowest score shown (1 to 5)", value=now, placeholder="3.5", check=lowest_score, hint="Enter saves · empty shows every score · Esc goes back", title="Filters"))
+                if answer is not None:
+                    self.min_score = float(answer.replace(",", ".")) if answer else None
+            elif choice == "site":
+                await self.pick_site(apply=False)
+            elif choice == "status":
+                picked = await self.push_screen_wait(Choice("Which jobs?", "", STATUS_CHOICES, "Enter shows them · Esc goes back"))
+                if picked is not None:
+                    self.status = picked
+            elif choice == "remote":
+                self.remote = not self.remote
+            elif choice == "clear":
+                self.text, self.min_score, self.site, self.status, self.remote = "", None, None, "all", False
+        self.apply_filters()
+
+    def action_search(self) -> None:
+        self.search()
+
+    @work(exclusive=True, group="site")
+    async def search(self) -> None:
+        answer = await self.push_screen_wait(TextPrompt("Find jobs with these words", value=self.text, placeholder="python remote", hint="Words in the company, role or place · Enter finds · empty shows every job · Esc goes back"))
+        if answer is not None:
+            self.text = answer.strip()
+            self.apply_filters()
+
+    def action_clear_filters(self) -> None:
+        if not self.narrowed():
+            self.say("No filters on: this is every job.", again=True)
+            return
+        self.text, self.min_score, self.site, self.status, self.remote = "", None, None, "all", False
+        self.apply_filters()
+
+    def action_select_page(self) -> None:
+        """Every job on the page not tried yet selected; when they all are already, none of them."""
+        table = self.query_one(DataTable)
+        items = [item for job_id in self.shown_ids() if (item := self.session.store.get(job_id)) is not None]
+        open_ones = [item.job.id for item in items if item.status not in MARK_COLOURS]
+        if not open_ones:
+            return
+        if all(job_id in self.selected for job_id in open_ones):
+            self.selected.difference_update(open_ones)
+            self.say(f"Unselected the {len(open_ones)} jobs on this page.", again=True)
+        else:
+            self.selected.update(open_ones)
+            self.say(f"Selected {len(open_ones)} jobs on this page not tried yet. Press a to apply.", again=True)
+        for item in items:
+            table.update_cell(item.job.id, "mark", self.row(item)[0])
+        self.show_count()
+
+    def action_help(self) -> None:
+        self.push_screen(Help())
+
+    def action_toggle_preview(self) -> None:
+        width = self.size.width
+        self.preview = not self.preview_shown(width)
+        if self.preview and width < WIDE_ENOUGH:
+            self.say(f"The preview needs a window {WIDE_ENOUGH} columns wide or more: i reads the job.", again=True)
+        self.columns_for = 0
+        self.fit_columns(width)
+        self.show_preview()
+
+    @on(DataTable.RowHighlighted, "#jobs")
+    def row_highlighted(self) -> None:
+        self.show_preview()
+
+    def show_preview(self) -> None:
+        """The job under the cursor, beside the list, while the preview shows."""
+        if not self.is_running or not self.query_one("#preview-box").display:
+            return
+        item = self.current()
+        if item is None:
+            self.query_one("#preview", Static).update(Text("No job here yet.", style="dim"))
+            return
+        self.query_one("#preview", Static).update(preview_text(item, self.session.store.fit(item.job.id)))
 
     def action_refresh_listings(self) -> None:
         if self.applying():
@@ -1058,31 +1396,52 @@ class AIHawk(App[None]):
         new = len({item.job.id for item in session.store.all()} - before)
         self.pages, self.page, self.wanted = [], 0, None
         self.make_pages()
-        if self.site is not None:
-            self.view, self.view_page = self.site_jobs(self.site), 0
+        if self.narrowed():
+            self.view, self.view_page = self.matching(), 0
         self.refresh_jobs()
         self.query_one(DataTable).move_cursor(row=0)
         self.say(f"{new:,} new job{'' if new == 1 else 's'} found." if new else "No new jobs since the last look.", replace=True)
         self.show_heading()
 
     def setting_rows(self) -> list[tuple[str, str, str]]:
-        # What to look for is not here: the titles and their graph come from the resume. A new resume changes them.
+        # What to look for is not here: the titles and their graph come from the resume. A new resume changes them. The rows
+        # come in the order of their groups (SETTING_GROUPS).
         config = self.session.config
+        vision = {None: "auto: as LiteLLM knows the model", True: "on: the model sees screenshots", False: "off: the model reads the page as text"}
         return [
             ("places", "Where", ", ".join(config.filters.locations)),
             ("exclude", "Leave out", ", ".join(config.filters.exclude)),
             ("max_age_days", "Posted within (days)", str(config.max_age_days)),
+            ("auto_approve", "Auto-approve forms", "on: filled forms are sent without review" if config.auto_approve else "off: you review each form"),
+            ("review_minutes", "Review wait (minutes)", f"{config.review_minutes}" + (" (sends without asking)" if not config.review_minutes else "")),
+            ("strict_answers", "Never guess answers", "on: unanswered required fields stop the form" if config.strict_answers else "off: a plausible answer is given"),
             ("max_browsers", "Windows at once", f"{config.max_browsers} (fewer when memory is low)"),
             ("max_per_site", "Windows on one site", f"{config.max_per_site} (Ashby, Workday, Greenhouse...)"),
             ("headless", "Hide browser windows", "on: applications run with no window" if config.headless else "off: you can watch each window"),
-            ("auto_approve", "Auto-approve forms", "on: filled forms are sent without review" if config.auto_approve else "off: you review each form"),
+            ("typing_wpm", "Typing pace (wpm)", "0: types at once" if not config.typing_wpm else str(config.typing_wpm)),
+            ("short_typing_wpm", "Short field pace (wpm)", str(config.short_typing_wpm)),
+            ("max_typed_chars", "Longest typed answer", "no limit" if not config.max_typed_chars else f"{config.max_typed_chars} characters"),
+            ("max_form_turns", "Most turns a form", str(config.max_form_turns)),
+            ("model", "Forms model", config.model),
+            ("quick_model", "Quick model", config.quick_model),
+            ("decision_model", "Scoring model", config.decision_model),
+            ("vision", "Screenshots to the model", vision[config.vision]),
+            ("key", f"{provider_name(config.provider)} key", "saved" if config.api_key() else "none yet"),
             ("resume", "Resume", (self.session.resume_name() or "loaded") if config.cv.is_file() else "none yet"),
             ("answers", "Your answers", str(len(self.own_answers()))),
             ("mail", "Your mail", self.mail_words()),
-            ("key", f"{provider_name(config.provider)} key", "saved" if config.api_key() else "none yet"),
-            # The models are not here: aihawk.yaml names them, one per role.
             ("folder", "Your files", str(config.workspace)),
+            ("theme", "Theme", config.theme),
         ]
+
+    def setting_value(self, name: str) -> str:
+        """A setting as its question shows it to be changed: the bare value, not the words of its row."""
+        config = self.session.config
+        if name == "places":
+            return ", ".join(config.filters.locations)
+        if name == "exclude":
+            return ", ".join(config.filters.exclude)
+        return str(getattr(config, name))
 
     def own_answers(self) -> dict[str, str]:
         """The answers that are the person's: AIHawk's own, a password it made and where the mail is, are not for them to read or change."""
@@ -1100,7 +1459,7 @@ class AIHawk(App[None]):
     @work(group="settings")
     async def settings(self) -> None:
         search_again = False
-        while (choice := await self.push_screen_wait(Settings(self.setting_rows()))) is not None:
+        while (choice := await self.push_screen_wait(Settings(self.setting_rows(), groups=SETTING_GROUPS, notes=SETTING_NOTES))) is not None:
             if choice == "resume":
                 self.new_resume()
                 return
@@ -1118,14 +1477,32 @@ class AIHawk(App[None]):
                 headless = not self.session.config.headless
                 self.session.change_setting("headless", "on" if headless else "off")
                 self.say(HEADLESS_ON if headless else "Browser windows are shown again from the next batch.")
+            elif choice == "strict_answers":
+                strict = not self.session.config.strict_answers
+                self.session.change_setting("strict_answers", "on" if strict else "off")
+                self.say("Answers are never guessed: a required field your answers do not settle stops the form." if strict else "A plausible answer is given where your answers say nothing.")
+            elif choice == "vision":
+                order = [None, False, True]
+                after = order[(order.index(self.session.config.vision) + 1) % 3]
+                self.session.change_setting("vision", {None: "auto", True: "on", False: "off"}[after])
+            elif choice == "theme":
+                now = self.session.config.theme
+                after = THEMES[(THEMES.index(now) + 1) % len(THEMES)] if now in THEMES else THEMES[0]
+                self.session.change_setting("theme", after)
+                self.use_theme(after)
             else:
-                now = next(now for key, _, now in self.setting_rows() if key == choice)
-                question, check = SETTING_QUESTIONS[choice]
-                answer = await self.push_screen_wait(TextPrompt(question, value=now, hint="Enter saves · Esc goes back", check=check))
+                answer = await self.push_screen_wait(
+                    TextPrompt(SETTING_QUESTIONS[choice][0], value=self.setting_value(choice),
+                               hint="Enter saves · Esc goes back" if choice in LIST_SETTINGS else "Enter saves · empty goes back to the default · Esc goes back",
+                               check=SETTING_QUESTIONS[choice][1], joiner=", " if choice in LIST_SETTINGS else " ", title="Settings")
+                )
                 if answer is not None:
                     try:
                         self.session.change_setting(choice, answer)
                         search_again = search_again or choice in SEARCH_SETTINGS
+                        if choice in MODEL_SETTINGS and self.session.needs_key():
+                            # A model of a provider with no key yet: the start asks for it once Settings closes.
+                            self.restart = True
                     except ConfigError as error:
                         self.say(str(error))
         self.show_heading()
@@ -1240,8 +1617,10 @@ class AIHawk(App[None]):
     def action_leave(self) -> None:
         """Ctrl+C: copies what is selected on the screen and stays, as everywhere else; with nothing selected it leaves."""
         focused = self.focused
-        if isinstance(focused, Input) and not focused.password and focused.selected_text:
-            focused.action_copy()
+        if isinstance(focused, Input) and focused.selected_text:
+            # A hidden key is never copied out, and selecting it is not asking to quit.
+            if not focused.password:
+                focused.action_copy()
             return
         selected = self.screen.get_selected_text()
         if selected:

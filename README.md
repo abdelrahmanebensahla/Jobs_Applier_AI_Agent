@@ -87,6 +87,20 @@ The first start downloads about 250 MB and takes a minute or two; after that it 
 
 Every setting is in [Configuration](docs/configuration.md). Your CV, answers, keys and what AIHawk records stay in `~/.aihawk/` (or `AIHAWK_HOME`), never in this repository.
 
+## Keys in the app
+
+`?` lists every key. The ones you use most:
+
+| Key | What it does |
+|---|---|
+| `space` / `Enter` | Select the job; `Ctrl+A` selects every job on the page not tried yet, again unselects them |
+| `/` | Search the jobs by company, role or place |
+| `f` | Filters: lowest score, application site, not tried / selected / tried, remote only, search. `x` clears them all |
+| `p` | Show or hide the preview of the job beside the list (on by itself from 160 columns) |
+| `i` · `o` · `t` · `a` | Read the posting · open it in the browser · tailor the resume · apply to the selected jobs |
+| `e` | Settings, in groups: search, sending, browser, AI models, you, theme |
+| `Ctrl+V` | Paste from your clipboard into any field (also `Shift+Insert`); a paste of several lines is joined, `Ctrl+U` clears the field |
+
 ## Guides
 
 Written by the AIHawk team:

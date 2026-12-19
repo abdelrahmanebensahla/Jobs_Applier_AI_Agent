@@ -181,7 +181,7 @@ def test_a_scored_posting_with_no_text_keeps_its_score_and_the_row_carries_no_st
     judged = Stored(Job("x", "Co", "Engineer", "Milan", "u", "u", ""), "scored", 3.0, None)
     read = Stored(Job("y", "Co", "Engineer", "Milan", "u", "u", "A posting."), "scored", 3.0, None)
     # The row says the score and nothing else; that the text was missing is said in the details, on Enter.
-    assert app.row(judged)[1] == "3.0" and len(app.row(judged)) == len(app.row(read)) == 5
+    assert str(app.row(judged)[1]) == "3.0" and len(app.row(judged)) == len(app.row(read)) == 5
     assert str(app.row(judged)[0]) == "" and str(app.row(read)[0]) == ""
 
 
