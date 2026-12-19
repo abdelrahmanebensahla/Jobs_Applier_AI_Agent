@@ -43,9 +43,9 @@ Give it your resume. The job search finds the postings that fit, you pick, and i
 Pick the models in `~/.aihawk/aihawk.yaml`, one per role ([details](docs/configuration.md)):
 
 ```yaml
-model: anthropic/claude-sonnet-5-5        # fills the forms: needs tool calls; reads screenshots when it can
-quick_model: anthropic/claude-haiku-5-5   # reads the resume, plans the search
-decision_model: anthropic/claude-haiku-5-5  # scores each posting against your CV
+model: deepseek/deepseek-flash           # fills the forms: needs tool calls; reads screenshots when it can
+quick_model: deepseek/deepseek-flash     # reads the resume, plans the search
+decision_model: deepseek/deepseek-flash  # scores each posting against your CV
 ```
 
 A model that reads no pictures, such as DeepSeek, fills the forms from the page's text alone:

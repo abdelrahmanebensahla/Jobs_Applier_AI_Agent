@@ -16,9 +16,11 @@ KEYS_FILE = "keys.yaml"
 # A model is named as LiteLLM names it, "provider/model": anthropic/claude-sonnet-5-5, openai/gpt-5-mini,
 # gemini/gemini-3.5-flash, ollama/qwen3:14b. Each call goes from this computer straight to that provider with the person's key.
 # Fills the forms and reads their screenshots: it needs tool calls and pictures.
-DEFAULT_MODEL = "anthropic/claude-sonnet-5-5"
+# DeepSeek Flash for every model by default (owner's decision, 2026-12-19): about 1/4 the price of V4 Pro. It reads text only,
+# so forms are filled from the page's text (vision: auto).
+DEFAULT_MODEL = "deepseek/deepseek-flash"
 # For the plan and the other short calls of a search.
-DEFAULT_QUICK_MODEL = "anthropic/claude-haiku-5-5"
+DEFAULT_QUICK_MODEL = "deepseek/deepseek-flash"
 # Scores each posting against the CV.
 # Under a minute of typing: a short cover letter, and far more than any other answer needs.
 DEFAULT_MAX_TYPED_CHARS = 300
@@ -30,7 +32,7 @@ MAX_TYPING_WPM = 140
 # memory. 0 types it at typing_wpm.
 DEFAULT_SHORT_TYPING_WPM = 200
 MAX_SHORT_TYPING_WPM = 300
-DEFAULT_DECISION_MODEL = "anthropic/claude-haiku-5-5"
+DEFAULT_DECISION_MODEL = "deepseek/deepseek-flash"
 # Every filled form waits this long for the person's Send, Skip or Change before anything leaves; unanswered, it is skipped.
 # 0 sends without asking.
 DEFAULT_REVIEW_MINUTES = 15
