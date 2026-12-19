@@ -1357,11 +1357,11 @@ def test_a_form_that_runs_past_its_turns_or_tokens_is_ended_unsent(tmp_path: Pat
     assert "left for you" in by_turns.summary
 
 
-def test_a_workday_form_gets_lower_limits_and_its_older_readings_cut() -> None:
+def test_a_workday_form_gets_the_settings_and_its_older_readings_cut() -> None:
     from aihawk.apply import LIMITS, Limits, limits_for
 
-    assert limits_for("workday", 600, 15_000_000) == Limits(300, 1_500_000, trim=True)
-    # A lower setting of the person's stands; other sites keep the settings and the whole history.
+    assert limits_for("workday", 600, 15_000_000) == Limits(600, 15_000_000, trim=True)
+    # The person's settings stand; other sites keep the whole history.
     assert limits_for("workday", 20, 100_000) == Limits(20, 100_000, trim=True)
     assert limits_for("greenhouse", 60, 1_500_000) == Limits(60, 1_500_000)
     token = LIMITS.set(limits_for("workday", 60, 1_500_000))

@@ -52,7 +52,7 @@ WALLED_SITES = ("needs_you", "try")
 WALLED_NAMES = ("workday", "oracle", "ycombinator", "wellfound", "linkedin", "indeed", "jobicy", "successfactors", "eightfold")
 ANY_WALLED = "*"
 # Workday is tried: its account is made and signed in to by code, with no model turn (signin.py). Oracle and Eightfold are tried
-# too, since 2026-12-07: a form there is capped at 400 turns and 2,500,000 tokens (apply.ACCOUNT_SITE_LIMITS) and ended once it
+# too, since 2026-12-07: a form there is capped by max_form_turns and max_form_tokens, its older readings cut (apply.ACCOUNT_SITES), and ended once it
 # stops changing the page, where the runs before went to 1.5 million; and the first way in the agent gets through is learned
 # and replayed with no model on every company on that vendor (replay.py). The rest wait for the person.
 DEFAULT_WALLED = {ANY_WALLED: "needs_you", "workday": "try", "oracle": "try", "eightfold": "try"}
