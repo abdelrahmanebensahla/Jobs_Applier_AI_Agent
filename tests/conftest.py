@@ -93,3 +93,14 @@ def tracked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(telemetry, "threading", SimpleNamespace(Thread=_Inline))
     return events
 
+
+
+@pytest.fixture(autouse=True)
+def anthropic_models_in_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests were written against Anthropic models and an ANTHROPIC_API_KEY; the shipped default is DeepSeek Flash
+    (test_config_defaults checks it). A settings file read in a test that names no model gets the Anthropic ones."""
+    from aihawk import config
+
+    monkeypatch.setattr(config, "DEFAULT_MODEL", "anthropic/claude-sonnet-5-5")
+    monkeypatch.setattr(config, "DEFAULT_QUICK_MODEL", "anthropic/claude-haiku-5-5")
+    monkeypatch.setattr(config, "DEFAULT_DECISION_MODEL", "anthropic/claude-haiku-5-5")

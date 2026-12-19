@@ -55,5 +55,6 @@ def test_batch_answer_and_blocked(tmp_path):
 
 def test_batch_apply_refuses_a_folder_not_set_up(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
     result = CliRunner().invoke(main, ["--home", str(tmp_path / "ana"), "apply", "job-1"])
     assert result.exit_code != 0 and "setup" in result.output
