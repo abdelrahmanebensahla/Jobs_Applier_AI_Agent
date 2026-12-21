@@ -12,6 +12,7 @@ build/
 aihawk.yaml
 cv.md
 answers.yaml
+master-profile.*
 
 # uv writes this when it runs from a checkout; AIHawk installs from pyproject.toml, not from a lock.
 uv.lock

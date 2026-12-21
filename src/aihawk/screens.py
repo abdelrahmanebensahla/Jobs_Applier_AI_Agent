@@ -634,7 +634,7 @@ HELP_KEYS = (
         ("x", "clear every filter"), ("F5", "look for jobs posted since"),
     )),
     ("Seeing", (
-        ("p", "show or hide the job preview beside the list"), ("s", "the applications sent and why others were not"),
+        ("p", "show or hide the job preview beside the list"), ("m", "give a master profile that tailored resumes draw from"), ("s", "the applications sent and why others were not"),
         ("u", "tokens and cost"), ("e", "settings, your answers, mail, key and theme"),
     )),
     ("Typing", (

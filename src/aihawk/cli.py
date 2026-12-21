@@ -21,13 +21,21 @@ from aihawk.plugins import PluginError
 @click.option("--bench", is_flag=True, help="Print how each vendor's forms go (sent rate, turns, tokens) and what is learned, and exit.")
 @click.option("--improve", is_flag=True, help="Rank the week's failures and write a fix brief for a coding agent for the top ones, and exit.")
 @click.option("--forget", "forget_site", metavar="SITE", help="Wipe what was learned for a site or vendor (scripts, lessons, traces), and exit.")
+@click.option(
+    "--profile", "master", metavar="FILE", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Keep FILE as your master profile (every skill, role, project and achievement; .md, .txt, .yaml, .json, .docx or .pdf), "
+    "which tailored resumes draw from beside your CV, and exit.",
+)
 @click.option("--record", "record_url", metavar="URL", help="Open URL in the browser and save each page as you fill the form yourself (no AI). Stop before Submit.")
 @click.argument("resume", required=False, type=click.Path(exists=True, dir_okay=False, path_type=Path))
 def main(
     resume: Path | None, usage: bool, record_url: str | None, failures: bool = False, bench: bool = False, improve: bool = False,
-    forget_site: str | None = None,
+    forget_site: str | None = None, master: Path | None = None,
 ) -> None:
     """Give it your resume, get the jobs that fit, select them and apply."""
+    if master:
+        _import_master(master)
+        return
     if record_url:
         _record(record_url)
         return
@@ -70,6 +78,15 @@ def _learning(failures: bool, bench: bool, improve: bool, forget_site: str | Non
             click.echo(learn.improve(store, config.data_dir / "improve"))
     finally:
         store.close()
+
+
+def _import_master(path: Path) -> None:
+    from aihawk.config import load_config
+    from aihawk.master import import_master
+
+    kept, found = import_master(load_config(default_home().resolve()), path.resolve())
+    sections = len({item.section for item in found if item.section})
+    click.echo(f"Master profile kept: {len(found)} lines under {sections} headings, in {kept}. Tailored resumes draw from it from now on.")
 
 
 def _record(url: str) -> None:
