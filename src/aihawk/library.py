@@ -67,6 +67,11 @@ class Library:
         # a downloaded file put in place). On Windows a file a search has open cannot be deleted or replaced: without this, a
         # refresh that merged the deltas while the scoring read a description failed with "file in use".
         self.lock = threading.RLock()
+        # Held by a sync from start to end: one at a time. The download of the jobs at start and a refresh (F5) run in two
+        # threads; both fetched the same delta into the same .part file, and the one that finished second found its .part
+        # already renamed by the other: "Cannot save the jobs on this computer (FileNotFoundError ...)" on 2026-12-21. The
+        # second now waits, then finds the deltas here and downloads only what is still missing.
+        self.syncing = threading.RLock()
         if (folder / STATE).is_file():
             try:
                 self.state = json.loads((folder / STATE).read_text(encoding="utf-8"))
@@ -166,7 +171,17 @@ class Library:
         """This computer's database brought to the manifest's build: the deltas it has not seen, then the chunks it does not
         have, one at a time, `arrived` told after each that changes what a search finds, `progress` the chunks here of how
         many, and `on_bytes` the bytes here of the bytes the chunks come to, at least every half second while one downloads.
-        A delta chain that cannot be followed, or a build the dataset no longer has, starts over from the newest."""
+        A delta chain that cannot be followed, or a build the dataset no longer has, starts over from the newest. One sync
+        runs at a time: a second one waits for the first, then brings only what it left."""
+        with self.syncing:
+            if self.stopping.is_set():
+                raise Stopped("The download was stopped.")
+            self._sync(manifest, location, progress, arrived, on_bytes)
+
+    def _sync(
+        self, manifest: dict[str, Any], location: str, progress: Callable[[int, int], None], arrived: Callable[[], None],
+        on_bytes: Callable[[int, int], None],
+    ) -> None:
         base = manifest.get("base_url") or location.replace("\\", "/").rsplit("/", 1)[0]
         if not self.state or self._chain(manifest) is None:
             with self.lock:
@@ -209,7 +224,7 @@ class Library:
                 # The build this computer started from is gone from the dataset: the newest one, from the start.
                 with self.lock:
                     self._start(manifest, base)
-                self.sync(manifest, location, progress, arrived, on_bytes)
+                self._sync(manifest, location, progress, arrived, on_bytes)
                 return
             self.state["have"].append(chunk["name"])
             self._save()

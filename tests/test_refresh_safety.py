@@ -12,7 +12,7 @@ import pytest
 
 from aihawk.config import Filters
 from aihawk.database import load_manifest, search
-from aihawk.library import Library, LibraryError
+from aihawk.library import Library, LibraryError, Stopped
 from fakes import publish
 
 
@@ -60,3 +60,52 @@ def test_a_downloaded_file_that_cannot_be_put_in_place_says_it_is_this_computer(
 def test_a_lost_connection_is_still_said_as_one(tmp_path: Path) -> None:
     with pytest.raises(LibraryError, match="internet connection"):
         Library._fetch("http://127.0.0.1:9/none.parquet", tmp_path / "chunk.parquet")
+
+
+def test_a_refresh_during_the_download_at_start_waits_for_it_and_both_end_well(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # On 2026-12-21 the download at start and a refresh fetched the same delta into the same .part file at once: the second to
+    # finish found it already renamed, and the refresh failed with FileNotFoundError.
+    from test_jobs import chunk
+
+    site = tmp_path / "site"
+    chunk(site / "b1" / "jobs_0.parquet", [("https://a/1", "Old title", "x" * 300)])
+    chunk(site / "delta-b2.parquet", [("add", "https://a/1", "New title", "x" * 300)])
+    first = {"build": "b1", "base_url": (site / "b1").as_posix(), "deltas": [], "chunks": [{"name": "jobs_0.parquet", "rows": 1}]}
+    library = Library(tmp_path / "here")
+    library.sync(first, "unused")
+    newer = {**first, "build": "b2", "deltas": [{"build": "b2", "after": "b1", "url": (site / "delta-b2.parquet").as_posix()}]}
+    renamed: list[str] = []
+    real = Path.replace
+
+    def slow(self: Path, target: Path) -> Path:
+        if self.suffix == ".part" and target.suffix == ".parquet":
+            # A large delta: the other sync has all the time it needs to start the same one.
+            time.sleep(0.3)
+            renamed.append(Path(target).name)
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", slow)
+    failures: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            library.sync(newer, "unused")
+        except BaseException as error:  # noqa: BLE001  Kept to fail the test on this thread's behalf.
+            failures.append(error)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert not failures
+    assert renamed == ["delta-b2.parquet"], "the second sync found the delta here and did not fetch it again"
+    assert [path.name for path in library.delta_files()] == ["delta-b2.parquet"]
+    assert not list((tmp_path / "here").rglob("*.part"))
+
+
+def test_a_sync_waiting_for_another_stops_when_aihawk_closes(tmp_path: Path) -> None:
+    library = synced(tmp_path)
+    library.stopping.set()
+    with pytest.raises(Stopped):
+        library.sync({"build": "unused"}, "unused")
