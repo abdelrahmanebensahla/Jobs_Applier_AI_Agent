@@ -561,6 +561,20 @@ def test_a_chain_that_cannot_be_followed_starts_over_from_the_newest_build(tmp_p
     assert titles_here(library) == {"https://a/9": "From b9"}
 
 
+@pytest.mark.parametrize(("delta_bytes", "fresh"), [(400, False), (900, True)])
+def test_deltas_that_come_to_more_than_the_newest_build_are_not_downloaded(tmp_path: Path, delta_bytes: int, fresh: bool) -> None:
+    site = tmp_path / "site"
+    chunk(site / "b1" / "jobs_0.parquet", [("https://a/1", "From b1", "x" * 300)])
+    chunk(site / "b2" / "jobs_0.parquet", [("https://a/1", "From b1", "x" * 300), ("https://a/2", "In the build", "x" * 300)])
+    chunk(site / "delta-b2.parquet", [("add", "https://a/2", "In the delta", "x" * 300)])
+    library = Library(tmp_path / "here")
+    library.sync({"build": "b1", "base_url": (site / "b1").as_posix(), "deltas": [], "chunks": [{"name": "jobs_0.parquet", "rows": 1, "bytes": 500}]}, "unused")
+    library.sync({"build": "b2", "base_url": (site / "b2").as_posix(), "chunks": [{"name": "jobs_0.parquet", "rows": 2, "bytes": 600}],
+                  "deltas": [{"build": "b2", "after": "b1", "url": (site / "delta-b2.parquet").as_posix(), "bytes": delta_bytes}]}, "unused")
+    assert titles_here(library)["https://a/2"] == ("In the build" if fresh else "In the delta")
+    assert bool(library.delta_files()) is not fresh and library.complete()
+
+
 def test_many_deltas_become_one_and_a_search_finds_the_same(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import aihawk.library as library_module
 

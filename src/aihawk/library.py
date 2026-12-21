@@ -92,7 +92,9 @@ class Library:
     def needed(self) -> list[dict[str, Any]]:
         """The chunks a search over `days` reads: those holding a posting that new. The chunks go newest first, so these
         are the first ones of each kind."""
-        chunks = self.state.get("chunks", [])
+        return self._recent(self.state.get("chunks", []))
+
+    def _recent(self, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if self.days is None:
             return chunks
         since = (datetime.now(UTC) - timedelta(days=self.days)).replace(tzinfo=None).isoformat()
@@ -183,7 +185,7 @@ class Library:
         on_bytes: Callable[[int, int], None],
     ) -> None:
         base = manifest.get("base_url") or location.replace("\\", "/").rsplit("/", 1)[0]
-        if not self.state or self._chain(manifest) is None:
+        if not self.state or self._chain(manifest) is None or self._longer_than_fresh(manifest):
             with self.lock:
                 self._start(manifest, base)
         for delta in self._chain(manifest) or []:
@@ -246,6 +248,17 @@ class Library:
         if chain[-1]["build"] != manifest["build"] or any(later["after"] != earlier["build"] for earlier, later in pairwise(chain)):
             return None
         return chain
+
+    def _longer_than_fresh(self, manifest: dict[str, Any]) -> bool:
+        """Whether the deltas from here come to more bytes than the newest build's chunks a search reads. After four days away
+        they did, 1.70 GB against 1.67 (2026-12-21), and the newest postings come last by the deltas and first by the chunks.
+        False when a size is missing."""
+        chain, fresh = self._chain(manifest) or [], self._recent(manifest["chunks"])
+        if not chain or not fresh or not all(part.get("bytes") for part in [*chain, *fresh]):
+            return False
+        # What is still missing of the build here has to come as well.
+        here, size = self.bytes_of_needed()
+        return sum(int(delta["bytes"]) for delta in chain) + size - here > sum(int(chunk["bytes"]) for chunk in fresh)
 
     def _merge_deltas(self) -> None:
         """Past DELTAS_APART, the deltas become one, each address at its newest action, under the newest one's name: what a
