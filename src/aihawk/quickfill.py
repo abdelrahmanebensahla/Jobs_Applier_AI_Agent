@@ -51,22 +51,63 @@ const cssPath = el => {
 };
 """
 
+# The label a page draws before a control and ties to nothing (<label for="">, as Manatal's careers-page.com writes every
+# one): the nearest label before it that names no control, drawn in a box the control is in too, with no other control
+# between them. "" when there is none.
+LOOSE_LABEL = r"""
+const looseLabel = el => {
+  const boxes = 'input:not([type=hidden]), select, textarea';
+  for (let node = el.parentElement, depth = 0; node && depth < 4; node = node.parentElement, depth++) {
+    const before = Array.from(node.querySelectorAll('label, ' + boxes)).filter(o => o !== el && (o.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) && !o.contains(el));
+    const last = before[before.length - 1];
+    if (!last) continue;
+    if (last.tagName !== 'LABEL' || last.control || !last.parentElement.contains(el)) return '';
+    return String(last.innerText || '').replace(/\s+/g, ' ').trim().replace(/\s*:\s*([*\u2731]?)$/, '$1');
+  }
+  return '';
+};
+"""
+
+# What a custom dropdown shows as chosen: the text of the box drawn around its input, without its label. The box is looked
+# for above the input, never the input itself: React Select's own input is a "select__input" in a "select__input-container",
+# both of them empty, and the choice stands beside them in "select__control". A box holding another field is too wide. With
+# `sure`, only a box named as a control or a select counts: a hint beside any other input is not a choice made.
+CHOSEN = r"""
+const chosenIn = (el, sure) => {
+  const fields = 'input:not([type=hidden]):not([aria-hidden=true]), select, textarea';
+  let box = null;
+  for (let node = el.parentElement, depth = 0; node && depth < 6; node = node.parentElement, depth++) {
+    if (Array.from(node.querySelectorAll(fields)).some(other => other !== el)) break;
+    if (!box || node.matches('[class*=control], [data-automation-id^=formField], [role=combobox]')) box = node;
+    if (node.matches('[class*=control]')) break;
+  }
+  if (!box || box.querySelector('[class*=placeholder]') || (sure && !box.matches('[class*=control], [class*=select]'))) return '';
+  let text = String(box.innerText || '');
+  for (const label of box.querySelectorAll('label, legend')) text = text.replace(label.innerText, ' ');
+  return text.replace(/\s+/g, ' ').trim();
+};
+"""
+
 # Every field a person would fill on the page: its label, kind, options, whether it is required and what it holds now.
 FORM_FIELDS = (
     "(() => {"
     + CSS_PATH
+    + LOOSE_LABEL
+    + CHOSEN
     + r"""
   const clean = t => String(t || '').replace(/[\u2731*]/g, '').replace(/\s+/g, ' ').trim();
   const starred = t => /[*\u2731]\s*$/.test(String(t || '').trim());
   const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   // A pointer can aim at it: a "visually hidden" file input (1px, clipped) is shown to the page but not to a person, and the
   // browser server refuses to click it; the button beside it that opens the chooser is the way in (Greenhouse's "Attach").
-  const aimable = el => { const box = el.getBoundingClientRect(); return box.width > 2 && box.height > 2 && getComputedStyle(el).visibility !== 'hidden'; };
+  const sized = el => { const box = el.getBoundingClientRect(); return box.width > 2 && box.height > 2 && getComputedStyle(el).visibility !== 'hidden'; };
+  const aimable = el => sized(el) && parseFloat(getComputedStyle(el).opacity) > 0.01;
   const rawLabel = el => {
     let text = (el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') || '';
     const by = el.getAttribute('aria-labelledby');
     if (!text && by) text = by.split(/\s+/).map(id => (document.getElementById(id) || {}).innerText || '').join(' ');
     if (!text) { const wrap = el.closest('label'); if (wrap) text = wrap.innerText; }
+    if (!text && !['radio', 'checkbox'].includes(el.type)) text = looseLabel(el);
     if (!text && el.type === 'file' && el.parentElement) text = (el.parentElement.innerText || '').split('\n')[0];
     return text;
   };
@@ -84,9 +125,12 @@ FORM_FIELDS = (
     el.getAttribute('aria-haspopup') || '', el.getAttribute('data-automation-id') || '', words3(el), words3(el.parentElement)].join('|');
   const required = el => el.required || el.getAttribute('aria-required') === 'true' || starred(rawLabel(el));
   const opener = el => {
+    // Drawn see-through over what a person sees (Bootstrap's custom-file): a click on its box lands on it and opens the chooser.
+    if (sized(el) && el.parentElement) return cssPath(el.parentElement);
+    const sends = b => /\b(submit|apply|send)\b/i.test(b.innerText || b.getAttribute('aria-label') || '');
     let node = el.parentElement;
     for (let depth = 0; node && depth < 4; depth++, node = node.parentElement) {
-      const buttons = Array.from(node.querySelectorAll('button, [role=button]')).filter(shown);
+      const buttons = Array.from(node.querySelectorAll('button, [role=button]')).filter(b => shown(b) && !sends(b));
       if (buttons.length === 1) return cssPath(buttons[0]);
       const named = buttons.find(b => /attach|upload|choose|select|browse|resume|cv/i.test(b.innerText || b.getAttribute('aria-label') || ''));
       if (named) return cssPath(named);
@@ -129,8 +173,7 @@ FORM_FIELDS = (
       continue;
     }
     if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list') {
-      const box = el.closest('[class*=control], [class*=select]');
-      const picked = box ? clean(box.innerText) : '';
+      const picked = clean(chosenIn(el, true));
       fields.push({ ...base, kind: 'choice', options: [], now: el.value || (/^select/i.test(picked) ? '' : picked) });
       continue;
     }
@@ -457,11 +500,10 @@ class RecipeBook(Protocol):
 RECIPES: ContextVar[RecipeBook | None] = ContextVar("aihawk_recipes", default=None)
 
 # Whether a dropdown shows the answer once filled: in its own value, or in the box drawn around it. True when it cannot be read.
-HOLDS = r"""((selector, wanted) => {
+HOLDS = "((selector, wanted) => {" + CHOSEN + r"""
   const el = document.querySelector(selector);
   if (!el) return true;
-  const box = el.closest('[class*=control], [class*=select], [data-automation-id^=formField], [role=combobox]') || el.parentElement;
-  const text = ((el.value || '') + ' ' + (box ? box.innerText : '')).toLowerCase();
+  const text = ((el.value || '') + ' ' + (el.tagName === 'INPUT' ? '' : el.innerText || '') + ' ' + chosenIn(el)).toLowerCase();
   const want = String(wanted || '').toLowerCase().split(',')[0].trim();
   return !want || text.includes(want);
 })"""
@@ -481,7 +523,9 @@ async def _fill_choice(session: Any, item: dict[str, Any], value: str, pick: str
     if book is None or not sig:
         return await _choice_way(default, session, item, value, pick)
     learned = book.recipe(sig, "choice")
-    for way in dict.fromkeys(way for way in (learned, default, *CHOICE_WAYS) if way):
+    # Enter in a box that does not search on it sends the form it is in: that way is for the lists read as searching on Enter.
+    ways = [way for way in (learned, default, *CHOICE_WAYS) if way and (way != "search_enter" or item.get("search"))]
+    for way in dict.fromkeys(ways):
         done, typed = await _choice_way(way, session, item, value, pick)
         worked = bool(done) and await _holds(session, item, done)
         book.recipe_went(sig, "choice", way, worked)
@@ -539,7 +583,11 @@ async def _type_into_choice(session: Any, item: dict[str, Any], value: str, pick
                 return text, len(text) + (len(typed) if typed != text else 0)
             if read < OPTION_READS - 1:
                 await asyncio.sleep(0.25)
-    return (text, len(text)) if await ok("browser_press_key", {"key": "Enter"}) else ("", 0)
+    # Enter picks from an open list; with none open it can send the form as it stands. A vendor's list drawn in shadow roots cannot be seen from here, and keeps its Enter.
+    if (item.get("pick") and pick) or await _json(session, OPEN_OPTIONS):
+        return (text, len(text)) if await ok("browser_press_key", {"key": "Enter"}) else ("", 0)
+    await ok("browser_press_key", {"key": "Escape"})
+    return "", 0
 
 
 async def _pick_from_menu(session: Any, item: dict[str, Any], value: str) -> tuple[str, int]:
@@ -652,6 +700,27 @@ async def quick_fill(
     if kept and known is not None and known.memory is not None and known.job_id:
         known.memory.learn(known.job_id, kept)
     return filled
+
+
+# What opens a file input's chooser when the browser server refuses the input as hidden: the box it is laid over see-through
+# (Bootstrap's custom-file). "" for any other input.
+SEE_THROUGH = (
+    "(selector => {"
+    + CSS_PATH
+    + r"""
+  let el = null;
+  try { el = document.querySelector(selector); } catch (error) { return ''; }
+  if (!el || el.tagName !== 'INPUT' || el.type !== 'file' || !el.parentElement) return '';
+  const box = el.getBoundingClientRect();
+  return box.width > 2 && box.height > 2 && parseFloat(getComputedStyle(el).opacity) <= 0.01 ? cssPath(el.parentElement) : '';
+})"""
+)
+
+
+async def see_through(session: Any, selector: str) -> str:
+    """The selector that opens the chooser of a file input drawn see-through, or ""."""
+    found = await _json(session, f"{SEE_THROUGH}({json.dumps(selector)})")
+    return found if isinstance(found, str) else ""
 
 
 async def submit_control(session: Any) -> str:

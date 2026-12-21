@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>React Select</title></head><body>
+<!-- React Select 5 as Greenhouse nests it: the input alone in its own container, the choice beside that container, both in
+     the control. An Enter with no menu open sends the form, as in any form with a submit button. -->
+<form id="form">
+  <div class="field-wrapper"><div class="select"><div class="select__container"><label id="q-label" for="q" class="label select__label">Do you need sponsorship?<span aria-hidden="true">*</span></label>
+    <div class="select-shell"><div class="select__control"><div class="select__value-container">
+      <div class="select__placeholder">Select...</div>
+      <div class="select__input-container"><input class="select__input" id="q" type="text" aria-autocomplete="list" aria-labelledby="q-label" aria-required="true" role="combobox"></div>
+    </div></div></div></div></div></div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+  const input = document.querySelector('#q'), holder = document.querySelector('.select__value-container'), shell = document.querySelector('.select-shell');
+  let menu = null;
+  const close = () => { if (menu) menu.remove(); menu = null; };
+  const pick = text => { holder.querySelector('.select__placeholder, .select__single-value').remove();
+    holder.insertAdjacentHTML('afterbegin', '<div class="select__single-value"></div>'); holder.firstElementChild.textContent = text; input.value = ''; close(); };
+  const open = () => { close(); const found = ['Yes', 'No'].filter(o => o.toLowerCase().includes(input.value.toLowerCase()));
+    menu = document.createElement('div'); menu.setAttribute('role', 'listbox'); shell.appendChild(menu);
+    for (const o of found) { const el = document.createElement('div'); el.setAttribute('role', 'option'); el.textContent = o; el.addEventListener('click', () => pick(o)); menu.appendChild(el); } };
+  input.addEventListener('click', open); input.addEventListener('input', open);
+  input.addEventListener('keydown', event => { if (event.key === 'Escape') close(); });
+  document.querySelector('#form').addEventListener('submit', event => { event.preventDefault(); document.body.dataset.sent = '1'; });
+</script></body></html>

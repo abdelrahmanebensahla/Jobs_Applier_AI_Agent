@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **careers-page.com (Manatal) forms get the CV.** Its labels are tied to no field and its CV input is drawn see-through over a label, so fields were read as "1228846", none as required, and a learned script clicked Apply with no CV attached: 25 of 72 open postings ended "unconfirmed" on a page saying "This field is required". A label tied to nothing now names the field after it, a see-through file input is attached through its box (by the code and for the agent), and fields marked `is-invalid` send the form back once with their names instead of ending it.
+- **Greenhouse dropdowns count as filled again.** The check added with the field recipes looked for the choice inside the input itself, so every React Select read as not filled (0 of 162 tries), each was filled three times and left to the agent: 28 to 74 turns a form where most took 1. It now reads the box around the input. Enter is pressed only in a list that is open or searches on Enter: elsewhere it can send the form half filled.
+- **A form that went before it was finished is listed as sent**, when the vendor's confirmation address shows it, with a note that it may lack something.
+- **A send control that cannot be clicked gives way to the page's own.** When the button the model named was never clickable, the one control on the page that says it sends the form is clicked, once.
+- **Coming back after some days downloads less.** When the updates since the last run come to more bytes than the newest job list, the list is downloaded instead, newest jobs first.
 - **Forms that are not sent now teach the next ones (`aihawk.improve`).** Before, only a sent form left anything to learn from. Now every form that stops (stuck, too long, refused by the page, blocked) leaves:
   - a **trace** in the store (`form_traces`, the latest 50 per site): the pages it got through, the fields where it stopped and whether each held a value, the page's own validation messages and the last 12 browser calls, with your details and the account password taken out;
   - on a site with no driver, the pages it got through as a **partial script**: the next form there is filled through them with no model and the agent starts where the last one stopped. A sent form's whole script replaces it;
