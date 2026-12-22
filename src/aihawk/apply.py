@@ -32,6 +32,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, TextContent
 
+from aihawk import runlog
 from aihawk.browser_server import INSTANT_VARIABLE, SHORT_WPM_VARIABLE, WPM_VARIABLE
 from aihawk.config import DRY_RUN_ENV, dry_run
 from aihawk.database import Job
@@ -708,7 +709,8 @@ class _Watch:
         asked = time.monotonic()
         try:
             verdict = await patiently(lambda: structured(client, model, LOOP_CHECK_SYSTEM, lines, "loop_check", LOOP_CHECK_SCHEMA))
-        except Exception:  # noqa: BLE001  A check that fails leaves the run to go on.
+        except Exception as error:  # noqa: BLE001  A check that fails leaves the run to go on.
+            runlog.problem("the loop check", error)
             return ""
         finally:
             if clock := CLOCK.get():
@@ -790,6 +792,7 @@ async def _read_mail(mail: tuple[CodeReader, str, str], want: str, tried: set[st
     except MailboxSignedOut:
         return MAIL_NOT_SIGNED_IN, MAILBOX_SIGNED_OUT
     except Exception as error:  # noqa: BLE001  A mailbox that cannot be read is told to the model, which may end the form.
+        runlog.problem("reading the mailbox", error)
         return f"The mailbox could not be read ({type(error).__name__}). Call finish_form with status blocked, blocked_by other.", ""
     if not found:
         tried.add(f"none {len(tried)}")
@@ -857,11 +860,13 @@ async def fill_form(
                 arguments = json.loads(call.function.arguments or "{}")
             except ValueError:
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": "Those arguments are not valid JSON."})
+                runlog.event("told", why="arguments not valid JSON", call=name)
                 continue
             if name == "finish_form":
                 if arguments.get("status") == "ready" and (doubt := await _not_one(session, str(arguments.get("submit_selector", "")))):
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": doubt})
                     watch.saw(name, arguments, doubt)
+                    runlog.event("told", why=doubt)
                     continue
                 return Report(
                     str(arguments.get("status", "")), str(arguments.get("summary", "")), str(arguments.get("submit_selector", "")),
@@ -874,12 +879,14 @@ async def fill_form(
                     too_long = TOO_LONG.format(length=len(arguments["text"]), limit=typed_limit)
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": too_long})
                     watch.saw(name, arguments, too_long)
+                    runlog.event("told", why=too_long)
                     continue
             if name == EMAIL_CODE_NAME:
                 if mail is None:
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": "No mailbox is set up to read."})
                     continue
                 answer, reason = await _read_mail(mail, str(arguments.get("want") or "code"), tried)
+                runlog.event("mail", want=arguments.get("want"), answer=answer, reason=reason)
                 if reason:
                     return _blocked(answer, reason, watch.turns)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": answer})
@@ -924,6 +931,7 @@ async def fill_form(
             # A page that cannot be read is taken as changed: the check never stops a form on what it could not see.
             watch.acted(fresh or now is None or mark is None or now != mark)
             mark = now if now is not None else mark
+            runlog.event("page", changed=watch.still == 0, turns_unchanged=watch.still)
             if watch.still >= NO_PROGRESS_STOP:
                 watch._stopped("no_progress")
                 invalid = await _invalid_fields(session)
@@ -940,6 +948,7 @@ async def fill_form(
             notes.append(warning)
         if notes:
             messages.append({"role": "user", "content": "\n\n".join(notes)})
+            runlog.event("told", why="\n\n".join(notes))
         if seen:
             _keep_latest_picture(messages)
             messages.append({"role": "user", "content": seen})
@@ -1070,6 +1079,7 @@ async def submit_and_verify(
                 summary = f"{summary}\nThe form's own send control {other} was clicked instead: {tool_text(second)}"
                 selector = other
     except Exception as error:  # noqa: BLE001
+        runlog.problem("the send click", error)
         summary = f"{summary}\nThe click answered: {error}"
     clicked_on = before
     text, verdict, address = "", {}, ""
@@ -1079,6 +1089,7 @@ async def submit_and_verify(
         try:
             text, verdict = await _read_result(session, client, model, guidance, address, driver, selector)
         except Exception as error:  # noqa: BLE001  It was clicked: a failure to read the result is not a failure to send.
+            runlog.problem("reading what the page said after the send", error)
             verdict = {"outcome": "unknown", "evidence": f"the page could not be read: {error}"}
             break
         if verdict["outcome"] == "submitted" or page is None:
@@ -1091,6 +1102,7 @@ async def submit_and_verify(
         before = page
     url, screenshot = await _where(session, shot)
     proof = Proof(at, url, verdict["outcome"], verdict["evidence"], text[:PAGE_CHARS], screenshot)
+    runlog.event("sent", control=selector, clicked=not never_clicked, address=url, verdict=verdict["outcome"], evidence=verdict["evidence"], page=text[:PAGE_CHARS])
     if verdict["outcome"] == "submitted":
         return Outcome("submitted", f"{summary}\nConfirmed: {verdict['evidence']}", proof=proof)
     if driver is not None:
@@ -1254,7 +1266,9 @@ class _Traced:
     def __init__(
         self, session: Browser, path: Path, secrets: tuple[str, ...], full: bool = True, clock: _Clock | None = None, tag: str = "",
     ) -> None:
-        self.session, self.path, self.secrets = session, path, tuple(secret for secret in secrets if secret)
+        # Each secret as it is and as JSON writes it, which is how a call's arguments are shown.
+        self.session, self.path = session, path
+        self.secrets = tuple(dict.fromkeys(form for secret in secrets if secret for form in (secret, json.dumps(secret, ensure_ascii=False)[1:-1])))
         # Which application a line is from, when several windows write to the same file at once.
         self.tag = f" {tag}" if tag else ""
         self.full = full
@@ -1273,21 +1287,35 @@ class _Traced:
         return text
 
     def note(self, line: str) -> None:
+        if line.startswith("=="):
+            runlog.event("note", line=line[2:].strip())
         if not self.full and not line.startswith("=="):
             return
         with suppress(OSError), self.path.open("a", encoding="utf-8") as out:
             out.write(f"[{time.monotonic() - self.started:6.0f}s{self.tag}] {self._hide(line)}\n")
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
-        self.note(f"-> {name} {json.dumps(arguments or {}, ensure_ascii=False)[:300]}")
+        # Hidden before it is cut: a password cut in two would no longer be found.
+        self.note(f"-> {name} {self._hide(json.dumps(arguments or {}, ensure_ascii=False))[:300]}")
         started = time.monotonic()
-        result = await self.session.call_tool(name, arguments)
+        run = runlog.RUN.get()
+        mailbox = name == "browser_navigate" and _is_mailbox(str((arguments or {}).get("url", "")))
+        try:
+            result = await self.session.call_tool(name, arguments)
+        except Exception as error:
+            if run is not None:
+                run.call(name, arguments or {}, f"{type(error).__name__}: {error}", True, time.monotonic() - started, mailbox)
+            raise
         took = time.monotonic() - started
         self.clock.tool(name, took)
-        text = " ".join(tool_text(result).split())[:300]
+        if run is not None:
+            # The page's fingerprint holds the start of every value: whether it changed is logged by fill_form, not what it is.
+            said = "(compared, not kept)" if (arguments or {}).get("expression") == FINGERPRINT else tool_text(result)
+            run.call(name, arguments or {}, said, bool(getattr(result, "isError", False)), took, mailbox)
+        text = self._hide(" ".join(tool_text(result).split()))[:300]
         self.note(f"<- {took:.1f}s {'ERROR ' if result.isError else ''}{text}")
         if name not in QUIET_CALLS:
-            said = json.dumps(arguments or {}, ensure_ascii=False)[:160]
+            said = self._hide(json.dumps(arguments or {}, ensure_ascii=False))[:160]
             self.calls.append(self._hide(f"{name} {said} -> {'ERROR ' if result.isError else ''}{text[:140]}"))
         return result
 
@@ -1382,6 +1410,7 @@ async def _learn_from_failure(traced: _Traced, outcome: Outcome, known: Known, l
             traced.note(f"== partial script {what or 'not kept'} for {learning.site}: {len(partial.pages)} page(s) it got through")
         return replace(outcome, trace=trace)
     except Exception as error:  # noqa: BLE001
+        runlog.problem("keeping the trace", error)
         traced.note(f"== no trace kept: {type(error).__name__}")
         return outcome
 
@@ -1429,6 +1458,7 @@ async def _keep(session: Browser, known: Known, learning: _Learning | None, subm
                     learning.book.keep_script(learning.job_id, kept)
                     traced.note(f"== {kept.kind} script noted for {learning.site}: {len(kept.pages)} page(s), {sum(len(page.entries) for page in kept.pages)} fields")
     except Exception as error:  # noqa: BLE001
+        runlog.problem("keeping the form's answers", error)
         traced.note(f"== nothing kept from the form: {type(error).__name__}")
 
 
@@ -1442,6 +1472,7 @@ async def _replayed(session: Browser, learning: _Learning, known: Known, typed_l
         learning.book.used_script(learning.job_id, script.id, borrowed)
         done = await replay(session, script, known, learning.cv_file, typed_limit)
     except Exception as error:  # noqa: BLE001  The replay is a shortcut: when it fails, the agent fills the form as before.
+        runlog.problem("the replay", error)
         traced.note(f"== replay failed, the agent fills the form: {type(error).__name__}")
         return None, ""
     traced.note(
@@ -1480,6 +1511,7 @@ async def _replayed_way_in(session: Browser, learning: _Learning, known: Known, 
     except MailboxSignedOut:
         return SignIn(False, reason=MAILBOX_SIGNED_OUT, summary=MAIL_NOT_SIGNED_IN)
     except Exception as error:  # noqa: BLE001  The replay is a shortcut: when it fails, the agent goes on as before.
+        runlog.problem("the way-in replay", error)
         traced.note(f"== way-in replay failed, the agent goes on: {type(error).__name__}")
         return SignIn(False)
     learning.book.way_in_went(script.id, went)
@@ -1518,6 +1550,7 @@ async def _run_on_page(
     driver = driver_for(quick[1]) if quick else None
     report = await _first_fill(session, tools, client, model, brief, traced, guidance, page_rules, pictures, typed_limit, quick, known, learning)
     traced.note(f"== finish_form: {json.dumps(asdict(report), ensure_ascii=False)[:500]}")
+    await runlog.note_fields(session, "the end of the fill", driver.extra if driver else "")
     if report.status == "ready" and driver is not None and driver.submit and (own := await _control(session, driver.submit)):
         # The agent may name a send control's host (SmartRecruiters' [data-test=footer-submit]): a click on it lands in the
         # host's shadow root, and the browser server answers that it did not reach the element. The driver's names the button.
@@ -1605,6 +1638,7 @@ async def _first_fill(
         try:
             filled = await quick_fill(session, client, model, brief, cv_file, typed_limit, known, driver.extra if driver else "", driver.pick if driver else "")
         except Exception as error:  # noqa: BLE001  The pass is a shortcut: when it fails, the agent fills the form as before.
+            runlog.problem("the one-pass fill", error)
             traced.note(f"== quick fill failed, the agent fills the form: {type(error).__name__}")
             filled = None
         if filled is not None and whole is not None and filled.seen == whole.seen:
@@ -1789,6 +1823,9 @@ async def patiently(call: Callable[[], Awaitable[Any]]) -> Any:
             if wait is None or not not_answering(error):
                 raise
             seconds = retry_after(error) or wait
+            if run := runlog.RUN.get():
+                run.waited_s += seconds
+            runlog.event("wait", seconds=round(seconds), error=type(error).__name__)
             note = NOTE.get()
             if note:
                 what = "asked to slow down" if getattr(error, "status_code", 0) == 429 else "is not answering"
@@ -1916,12 +1953,22 @@ async def apply_to_job(
         await _open_browser(session, profile)
         try:
             navigated = await session.call_tool("browser_navigate", {"url": job.apply_url})
+            runlog.event("opened", url=job.apply_url, answer=tool_text(navigated)[:1000], failed=bool(navigated.isError))
             if navigated.isError:
+                await runlog.capture(session)
                 return Outcome("blocked", f"the form did not load: {tool_text(navigated)}", reason=FORM_NOT_LOADED)
-            return await run_on_page(
-                session, tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account, pictures, typed_limit,
-                reviewer=reviewer, review_minutes=review_minutes, sign_in=sign_in,
-            )
+            try:
+                outcome = await run_on_page(
+                    session, tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account, pictures, typed_limit,
+                    reviewer=reviewer, review_minutes=review_minutes, sign_in=sign_in,
+                )
+            except Exception:
+                await runlog.capture(session)
+                raise
+            if outcome.status != "submitted":
+                # The page where it stopped, while it is still open (aihawk.runlog).
+                await runlog.capture(session)
+            return outcome
         finally:
             await session.call_tool("browser_close", {})
 

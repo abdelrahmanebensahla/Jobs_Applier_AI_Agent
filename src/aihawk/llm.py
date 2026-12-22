@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -26,6 +27,7 @@ from openai import (
 )
 
 from aihawk.config import KEYLESS, Config, ConfigError, billing_page, key_page, key_variable, provider_name, provider_of
+from aihawk.runlog import RUN
 
 # A model that hangs would hold a request for ten minutes with the SDKs' own default.
 TIMEOUT = 180.0
@@ -183,8 +185,18 @@ class Spend:
 
 
 async def chat(client: Gateway, **request: Any) -> Any:
-    """One chat completion through the gateway."""
-    return await client.complete(**request)
+    """One chat completion through the gateway, kept in the log of the application it is for (aihawk.runlog)."""
+    run = RUN.get()
+    if run is None:
+        return await client.complete(**request)
+    started = time.monotonic()
+    try:
+        response = await client.complete(**request)
+    except Exception as error:
+        run.model_failed(request, error, time.monotonic() - started)
+        raise
+    run.model(request, response, time.monotonic() - started)
+    return response
 
 
 SPEND = Spend()

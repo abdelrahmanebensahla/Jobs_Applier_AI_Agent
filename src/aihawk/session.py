@@ -13,11 +13,12 @@ from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
-from aihawk import errors
+from aihawk import errors, runlog
 from aihawk.apply import LIMITS, MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, Reviewer, apply_to_job, limits_for, mail_provider, signed_in, site_of
 from aihawk.apply import sign_in as sign_in_browser
-from aihawk.config import DEFAULT_MAX_PER_SITE, Config, ConfigError, key_variable, load_config, provider_name
+from aihawk.config import DEFAULT_MAX_PER_SITE, Config, ConfigError, dry_run, key_variable, load_config, provider_name
 from aihawk.database import RECALL, load_manifest, search
 from aihawk.improve import lessons, notes_guidance
 from aihawk.known import MEMORY, names
@@ -48,6 +49,10 @@ WIDE = 100
 LIBRARY_ENV = "AIHAWK_LIBRARY"
 
 Log = Callable[[str], None]
+# The settings that change how a form is filled, kept with each application's log.
+LOGGED_SETTINGS = (
+    "vision", "headless", "max_browsers", "max_per_site", "max_form_turns", "max_form_tokens", "max_typed_chars", "typing_wpm", "strict_answers", "review_wait",
+)
 
 
 # What a posting that is clearly closed ends with, said before any browser is opened for it. Its reason is the one a browser that
@@ -436,10 +441,47 @@ class Session:
     ) -> Outcome:
         """One application (see _apply), its model calls counted under application and the job."""
         with staged("application", item.job.id):
-            outcome = await self._apply(item, log, note, review, window)
+            outcome = await self._logged(item, log, note, review, window)
         if outcome.status in SUBMITTED:
             await self.outreach(item)
         return outcome
+
+    async def _logged(self, item: Stored, log: Log, note: Callable[[str], None] | None, review: Reviewer | None, window: int) -> Outcome:
+        """One application with everything that happens on it kept in a folder of its own (aihawk.runlog), however it ends."""
+        run = self._run_log(item, window)
+        if run is None:
+            return await self._apply(item, log, note, review, window)
+        token = runlog.RUN.set(run)
+        mark = SPEND.mark()
+        try:
+            outcome = await self._apply(item, log, note, review, window)
+        except asyncio.CancelledError:
+            run.end("interrupted", "interrupted", "AIHawk was closed, or the batch stopped, while it ran.")
+            raise
+        except Exception as error:
+            run.problem("the application", error)
+            run.end("failed", _why_failed(error), _words_for(error))
+            raise
+        else:
+            cause = str((outcome.trace or {}).get("cause") or "")
+            run.end(outcome.status, outcome.reason, outcome.summary, cause, outcome.steps, outcome.invalid, outcome.stuck, SPEND.since(mark)[0])
+            return outcome
+        finally:
+            runlog.RUN.reset(token)
+
+    def _run_log(self, item: Stored, window: int) -> runlog.RunLog | None:
+        """The log of an application about to start; None when it cannot be kept, and the application goes on without."""
+        try:
+            answers = self.store.answers()
+            password = next((line.split(":", 1)[1] for line in self.store.answers_text().splitlines() if line.startswith("account_password:")), "")
+            cleaner = runlog.Cleaner(answers, self.config.cv.read_text(encoding="utf-8-sig"), [password, answers.get("account_password", "")])
+            return runlog.begin(
+                self.config.data_dir, item.job.company, item.job.id, cleaner, title=item.job.title, listed=item.job.url, url=item.job.apply_url or item.job.url,
+                dry_run=dry_run(), batch=self.run, window=window, model=self.config.model, quick_model=self.config.quick_model,
+                settings={name: getattr(self.config, name) for name in LOGGED_SETTINGS},
+            )
+        except Exception:  # noqa: BLE001
+            return None
 
     async def outreach(self, item: Stored) -> None:
         """A short note to the job's recruiter, drafted by the quick model and kept with the job, for the person to send: AIHawk
@@ -471,6 +513,7 @@ class Session:
         # wants its own sign-in left for the person (preflight.py).
         cv = self.config.cv.read_text(encoding="utf-8-sig")
         found = await route(item.job.url, self.config.walled_sites, job=item.job, person=self._person(cv))
+        runlog.event("route", listed=item.job.url, form=found.url, stop=found.stop, why=found.words)
         if found.stop:
             outcome = Outcome("blocked", found.words, reason=found.stop)
             self._keep(item, site_of(found.url), outcome)
@@ -494,6 +537,11 @@ class Session:
         notes = self.store.notes(site)
         guidance += notes_guidance(notes)
         self.store.used_notes(item.job.id, [note_id for note_id, _ in notes])
+        if run := runlog.RUN.get():
+            run.know(
+                url=job.apply_url, site=host, vendor=vendor_of(host), plugin=plugin.name if plugin else "", account=account is not None,
+                mailbox=provider if signing.read_code is not None else "", lessons=[note for _, note in notes],
+            )
         # One plain request first: a posting that has closed ends here in a second, with no browser and no AI call.
         if await self._is_closed(found.url, item.job.apply_url or job.apply_url):
             outcome = Outcome("blocked", CLOSED_WORDS, reason="closed")
@@ -523,6 +571,7 @@ class Session:
             # One job's failure is reported and recorded; the next job still runs.
             if refused(error):
                 raise
+            runlog.problem("the application", error)
             outcome = Outcome("failed", _words_for(error), reason=_why_failed(error))
         finally:
             self.browsers -= 1
@@ -569,7 +618,15 @@ class Session:
         email = self.store.answers().get("email", "")
         password = next((line.split(":", 1)[1].strip() for line in answers.splitlines() if line.startswith("account_password:")), "")
         reader = mailbox_reader(self.config.browser_profile, self.config.workspace / "browser-mail", self.config.data_dir / "browser", provider)
-        return Account(email, password, known is not None, reader)
+        if reader is None:
+            return Account(email, password, known is not None, None)
+
+        async def read(*args: Any, **options: Any) -> str:
+            found = await reader(*args, **options)
+            runlog.mailed(found)
+            return found
+
+        return Account(email, password, known is not None, read)
 
     async def _is_closed(self, listed: str, form: str) -> bool:
         """Whether the posting is clearly closed, by the address it was listed at and by the form's when that is on another

@@ -16,3 +16,7 @@ master-profile.*
 
 # uv writes this when it runs from a checkout; AIHawk installs from pyproject.toml, not from a lock.
 uv.lock
+
+# Logs of real applications (docs/diagnosing.md): never in the repository.
+runs/
+diagnosis.md
