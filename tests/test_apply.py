@@ -1357,6 +1357,14 @@ def test_a_form_that_runs_past_its_turns_or_tokens_is_ended_unsent(tmp_path: Pat
     assert "left for you" in by_turns.summary
 
 
+def test_a_cached_token_counts_for_a_tenth_against_the_cap_of_a_form() -> None:
+    from aihawk.apply import counted
+
+    # The usage of a form ended at 4 million on 2026-12-22, one page from its end: under a seventh of that was new.
+    assert counted(SimpleNamespace(prompt_tokens=4_026_095, prompt_tokens_details=SimpleNamespace(cached_tokens=3_876_608))) == 537_148
+    assert counted(SimpleNamespace(prompt_tokens=900, prompt_tokens_details=None)) == 900 and counted(None) == 0
+
+
 def test_a_workday_form_gets_the_settings_and_its_older_readings_cut() -> None:
     from aihawk.apply import LIMITS, Limits, limits_for
 

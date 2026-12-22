@@ -810,6 +810,19 @@ async def _fingerprint(session: Browser) -> str | None:
     return None if getattr(result, "isError", True) else hashlib.sha256(tool_text(result).encode()).hexdigest()
 
 
+# What a cached token counts for against max_form_tokens: about what the services bill for one, a tenth or less. Every turn
+# sends the whole form again, nearly all of it cached, so counted whole a long form that was going well was ended at 4 million
+# tokens after 185 turns, one page from its end, having cost 16 cents (2026-12-22).
+CACHED_COUNTS = 0.1
+
+
+def counted(usage: Any) -> int:
+    """The tokens of one turn that count against max_form_tokens: the new ones whole, the cached ones at CACHED_COUNTS."""
+    prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
+    cached = min(prompt, int(getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0) or 0))
+    return round(prompt - cached * (1 - CACHED_COUNTS))
+
+
 async def fill_form(
     session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, guidance: str = "", page_rules: str = "", pictures: bool = True,
     typed_limit: int = 0,
@@ -841,7 +854,7 @@ async def fill_form(
         asked = time.monotonic()
         response = await patiently(lambda: chat(client, model=model, messages=messages, tools=[*tools, finish_tool()]))
         SPEND.note(model, getattr(response, "usage", None))
-        sent += int(getattr(getattr(response, "usage", None), "prompt_tokens", 0) or 0)
+        sent += counted(getattr(response, "usage", None))
         message = response.choices[0].message
         clock.model(time.monotonic() - asked, getattr(response, "usage", None), len(message.tool_calls or []))
         messages.append(message.model_dump(exclude_none=True))
