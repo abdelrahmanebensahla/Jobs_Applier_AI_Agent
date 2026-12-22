@@ -233,7 +233,7 @@ def search(library: Library, filters: Filters, max_age_days: int, limit: int | N
 
     # Held while the files are read: a refresh must not merge or replace them meanwhile (Library.lock).
     library.lock.acquire()
-    connection = duckdb.connect()
+    connection = library.connect()
     try:
         if not library.view(connection):
             return []
