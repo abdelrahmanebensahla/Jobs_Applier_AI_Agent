@@ -80,6 +80,8 @@ The first start downloads about 250 MB and takes a minute or two; after that it 
 | `aihawk --profile FILE` | Keeps FILE as your master profile: every skill, tool, role, project and achievement you have (Markdown, text, YAML, JSON, .docx or PDF). Tailored resumes draw from it beside your CV. `m` in the app does the same. |
 | `aihawk --usage` | Prints the tokens and the cost of every model call so far, by stage and by site. |
 | `aihawk --record URL` | Opens the browser on a form you fill yourself, with no AI, and saves each page's fields for writing a driver. Nothing is sent. |
+| `aihawk --diagnose` | Reads the log every application leaves and prints what stopped the ones not sent, the costliest cause first, with the errors behind each and where its logs are. `--days N` for more than 14 days. |
+| `aihawk --run ID` | Prints one application's log step by step. `last` and `last-failed` work as an ID. |
 | `aihawk --failures` | Lists the forms that were not sent in the last 30 days, by site and cause. |
 | `aihawk --bench` | Scorecard per vendor: tried, sent rate, turns and tokens per form, and what is learned for each. Run it now and then: the rate should rise and the turns fall. |
 | `aihawk --improve` | Ranks the week's failures by site and cause and writes a fix brief for the top 3 to `data/improve/`, for a coding agent to turn into a change. |

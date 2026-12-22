@@ -22,6 +22,8 @@ With the environment variable `AIHAWK_DRY_RUN` set to anything, an application s
 
 Every application, traced or not, adds its job, how it ended and a `== timing:` line to `data/trace.log`: the time in all, the model's share (turns, seconds a turn, tool calls, tokens), the browser's share by tool (`browser_type` is the typing) and the loop check. Traced, each model turn and each browser call has its own time too. The model is told to fill a whole page in one reply, so tool calls per turn well above one is the sign it does.
 
+Every application also leaves a whole log in a folder of its own under `data/runs/`, and `aihawk --diagnose` reads them all: see [Finding out why forms fail](diagnosing.md).
+
 ## The models and their keys
 
 Each model is named `provider/model`, as [LiteLLM](https://docs.litellm.ai/docs/providers) names it: `anthropic/claude-sonnet-5-5`, `openai/gpt-5-mini`, `gemini/gemini-3.5-flash`, `mistral/mistral-large-latest`, `ollama/qwen3:14b`. AIHawk calls that provider directly from this computer. Routers and resellers (OpenRouter, OrcaRouter) are refused.

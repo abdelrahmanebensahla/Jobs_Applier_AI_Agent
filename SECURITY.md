@@ -24,6 +24,7 @@ AIHawk reads job pages written by strangers, fills their forms, and sends applic
 
 - Each provider's key comes from its own environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...), or from `keys.yaml` in the AIHawk folder, readable by its owner alone. The browser is started without any variable that holds a key.
 - The AIHawk folder is `~/.aihawk`. It also holds the CV, the answers and the account password (sealed: encrypted in the `answers` table of `data/jobs.db` with a key in `data/secret.key`, so the two files together open it and either alone does not), the job data, what was sent (`applied.csv` and `data/proofs/`) and the browser profile (`browser-profile/`), which keeps the person's sign-ins.
+- `data/runs/` holds a log of each application: the pages, the model's replies and every browser call. Before anything is written, the person's details, the account password, mailed codes, API keys and sign-in tokens are taken out, and mailbox pages are not kept. This is by pattern and by the person's own answers, so read a log before sharing it. `page.png` is a picture and shows the form as it was filled.
 - Do not paste a key, a browser profile or a folder from the AIHawk folder into an issue or a pull request.
 
 ## Known and accepted

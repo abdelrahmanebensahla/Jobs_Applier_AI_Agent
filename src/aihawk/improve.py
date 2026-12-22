@@ -204,7 +204,8 @@ BRIEF = """\
 # Fix brief: {site}, {cause}
 
 {count} form(s) on {site} stopped for this cause in the last {days} days. Below are the latest traces, with the person's
-details taken out. Recorded pages of this site, when there are any, are in data/recorded/.
+details taken out. The whole log of each, with the page where it stopped, is under data/runs/ (`aihawk --diagnose` names
+them; docs/diagnosing.md says how to read one). Recorded pages of this site, when there are any, are in data/recorded/.
 
 ## What the change must do
 
