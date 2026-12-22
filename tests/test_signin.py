@@ -199,6 +199,22 @@ def test_a_button_that_takes_no_click_leaves_the_form_to_the_model_rather_than_b
     assert not done.reached and done.reason == "" and "took no click" in done.summary
 
 
+@pytest.mark.parametrize("known", [False, True])
+def test_a_button_pressed_before_the_page_listens_is_pressed_once_more(known: bool) -> None:
+    page = FakeWorkday({EMAIL: PASSWORD} if known else {}, verify=False, covered=True)
+    real, deaf = page.click, [1]
+
+    def click(control: str) -> None:
+        if control.endswith("SubmitButton") and deaf:
+            deaf.pop()
+            return
+        real(control)
+
+    page.click = click  # type: ignore[method-assign]
+    done = run(page, Account(EMAIL, PASSWORD, known=known))
+    assert done.reached and done.made_account != known
+
+
 def test_a_new_account_refused_until_its_address_is_confirmed_is_confirmed_with_the_mailed_link() -> None:
     link = "https://acme.wd1.myworkdayjobs.com/x/activate/abc"
     page = FakeWorkday(covered=True, link=link)
@@ -217,7 +233,7 @@ def test_a_new_account_with_no_link_in_the_mail_is_kept_and_left_for_the_person(
         return ""
 
     done = run(FakeWorkday(covered=True, link="https://x/activate"), Account(EMAIL, PASSWORD, known=False, read_code=read))
-    assert done.reason == NO_CODE and done.made_account and "confirmed with the link" in done.summary
+    assert done.reason == NO_CODE and done.made_account and "address is confirmed" in done.summary
 
 
 def test_a_known_account_on_a_site_that_opens_on_create_account_is_signed_in_to() -> None:

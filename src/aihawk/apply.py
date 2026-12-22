@@ -42,7 +42,7 @@ from aihawk.form_tools import page_rules as form_page_rules
 from aihawk.improve import NO_TRACE, TRACE_CALLS, cause_of, trace_of
 from aihawk.known import MEMORY, Known, answers_from
 from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
-from aihawk.quickfill import LOOSE_LABEL, QUICK_VENDORS, STRICT, SURE_VENDORS, Filled, quick_fill, see_through, submit_control
+from aihawk.quickfill import CSS_PATH, LOOSE_LABEL, QUICK_VENDORS, STRICT, SURE_VENDORS, Filled, quick_fill, see_through, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
 from aihawk.replay import (
@@ -1055,6 +1055,68 @@ async def _invalid_fields(session: Browser) -> str:
     return "; ".join(field for field in fields if isinstance(field, str)) if isinstance(fields, list) else ""
 
 
+# The boxes of a code the site mailed after the send, one for the whole code or one for each character, and what sends it.
+# Read on real pages: Greenhouse's eight `security-input-N` beside its own "Submit application" (its script, 2026-12-22), and
+# Oracle's six `pin-code-N` with "Verify" (a form of the same day). Null on a page that does not say a code was sent.
+CODE_ASKED = "(() => {" + CSS_PATH + r"""
+  const text = document.body ? document.body.innerText : '';
+  if (!/\bcode\b[^.]{0,80}\b(sent|e?mailed)\b|\b(sent|e?mailed)\b[^.]{0,80}\bcode\b/i.test(text)) return null;
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const words = el => [el.id, el.name, el.getAttribute('aria-label'), el.autocomplete, el.placeholder, ...Array.from(el.labels || []).map(l => l.innerText)].join(' ');
+  const boxes = Array.from(document.querySelectorAll('input')).filter(el => ['text', 'tel', 'number', 'password'].includes(el.type) && shown(el)
+    && !el.disabled && !el.readOnly && /security-input|pin-?code|one[- ]?time|\botp\b|passcode|(verification|security|confirmation) ?code/i.test(words(el)));
+  if (!boxes.length) return null;
+  const within = boxes[0].closest('form') || document;
+  const sends = Array.from(within.querySelectorAll('button, input[type=submit], [role=button]')).filter(el => shown(el)
+    && /^(verify|confirm|continue|submit|submit application|send|send application)$/i.test(String(el.innerText || el.value || '').replace(/\s+/g, ' ').trim()));
+  return { boxes: boxes.map(cssPath), send: sends.length ? cssPath(sends[sends.length - 1]) : '' };
+})()"""
+CODE_NOT_ENTERED = "The site holds the application until the code it mailed is entered, so nothing was sent"
+
+
+async def _code_asked(session: Browser) -> dict[str, Any] | None:
+    """The boxes for a mailed code the page shows and what sends them (CODE_ASKED); None when it asks for none."""
+    with suppress(Exception):
+        asked = json.loads(tool_text(await session.call_tool("browser_evaluate", {"expression": CODE_ASKED})))
+        if isinstance(asked, dict) and asked.get("boxes"):
+            return asked
+    return None
+
+
+async def _enter_code(session: Browser, asked: dict[str, Any], tried: set[str]) -> tuple[str, str]:
+    """The code the site mailed, read by code, typed into its boxes and sent. ("", "") once it is, else why not and the reason
+    the application ends with. A code already refused is never typed again."""
+    mail = MAIL.get()
+    if mail is None:
+        return f"{CODE_NOT_ENTERED}: no mailbox is set up to read it.", NO_CODE_REASON
+    reader, vendor, host = mail
+    boxes = [str(box) for box in asked["boxes"]]
+    while len(tried) < MAIL_READS:
+        try:
+            code = await reader(vendor, tried, host=host)
+        except MailboxSignedOut:
+            return MAIL_NOT_SIGNED_IN, MAILBOX_SIGNED_OUT
+        except Exception as error:  # noqa: BLE001  A mailbox that cannot be read leaves the application to the person.
+            runlog.problem("reading the mailbox", error)
+            return f"{CODE_NOT_ENTERED}: the mailbox could not be read ({type(error).__name__}).", NO_CODE_REASON
+        runlog.event("mail", want="code", answer=code, reason="" if code else NO_CODE_REASON)
+        if not code:
+            return f"{CODE_NOT_ENTERED}: none came to the mailbox.", NO_CODE_REASON
+        tried.add(code)
+        if len(boxes) > 1 and len(boxes) != len(code):
+            continue  # another site's code
+        for box, part in zip(boxes, code if len(boxes) > 1 else [code], strict=True):
+            await session.call_tool("browser_type", {"selector": box, "text": part})
+        # Some pages send the code by themselves at its last character, and some only then let their button be clicked.
+        if after := await _code_asked(session):
+            if send := str(after.get("send") or ""):
+                await session.call_tool("browser_click", {"selector": send})
+            else:
+                await session.call_tool("browser_press_key", {"key": "Enter"})
+        return "", ""
+    return f"{CODE_NOT_ENTERED}: the site refused the codes in the mailbox.", NO_CODE_REASON
+
+
 async def submit_and_verify(
     session: Browser, client: Gateway, model: str, selector: str, summary: str, guidance: str, shot: Path, driver: Driver | None = None,
 ) -> Outcome:
@@ -1083,9 +1145,19 @@ async def submit_and_verify(
         summary = f"{summary}\nThe click answered: {error}"
     clicked_on = before
     text, verdict, address = "", {}, ""
-    for _ in range(SEND_READS):
+    codes: set[str] = set()
+    reads = 0
+    while reads < SEND_READS:
         page = await _settled(session, before)
         address = str((page or {}).get("url", ""))
+        if asked := await _code_asked(session):
+            why, reason = await _enter_code(session, asked, codes)
+            if why:
+                url, screenshot = await _where(session, shot)
+                return Outcome("blocked", f"{summary}\n{why}", Proof(at, url, "unknown", why, "", screenshot), reason=reason)
+            before = page
+            continue
+        reads += 1
         try:
             text, verdict = await _read_result(session, client, model, guidance, address, driver, selector)
         except Exception as error:  # noqa: BLE001  It was clicked: a failure to read the result is not a failure to send.

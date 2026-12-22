@@ -72,8 +72,9 @@ NO_CODE = "no_code"
 MAILBOX_SIGNED_OUT = "mailbox_signed_out"
 MAILBOX_SIGNED_OUT_WORDS = "The mailbox is not signed in."
 UNCONFIRMED = (
-    "Workday made the account for {email} and refuses to sign in until the address is confirmed with the link it mailed; {why}. "
-    "Click the link in that message, then send the application again."
+    "Workday made the account for {email}, then refused to sign in to it. A new account is refused until its address is confirmed "
+    "with a link Workday mails (\"Verify your candidate account\"), and {why}. Click that link, or sign in yourself, then send the "
+    "application again."
 )
 
 # Words in Workday's error that say there is no account for the email, or that one exists already.
@@ -174,6 +175,8 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
     sent_create = False
     tried: set[str] = set()
     confirmed = False
+    # The form ("create" or "email") whose button was pressed last, and whether one was pressed a second time.
+    sent, pressed_again = "", False
     # Where the way in began: come back to once the address is confirmed by a mailed link.
     began = str(page.get("url") or "")
     steps = 0
@@ -195,6 +198,15 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
             made = made or (stage in ("verify", "form", "email", "options") and not EXISTS.search(errors))
         if stage == "form":
             return SignIn(True, made, steps=steps)
+        if stage == sent and not errors and not pressed_again:
+            # Still the form just sent, and nothing said: the page was not listening yet, seen on real sites when a click comes
+            # as soon as the form is drawn. Nothing left for Workday, so the button is pressed once more. A refusal says why.
+            pressed_again = True
+            await act("browser_click", {"selector": _button(page, "createAccountSubmitButton" if stage == "create" else "signInSubmitButton")})
+            sent_create = stage == "create"
+            page = await _next(session, page)
+            continue
+        sent = ""
         if stage == "posting":
             await act("browser_click", {"selector": _control("adventureButton")})
         elif stage == "start":
@@ -205,8 +217,8 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
             if signed and NO_ACCOUNT.search(errors) and not created:
                 want_create = True
             elif signed and made and not confirmed:
-                # A new account whose address is not confirmed yet is refused with the words of a wrong password: seen on a real
-                # site, a minute after the account was made with that same password. The mailed link confirms it, once.
+                # A new account whose address is not confirmed yet may be refused with the words of a wrong password: seen on a
+                # real site, a minute after the account was made with that same password. The mailed link confirms it, once.
                 confirmed = True
                 if account.read_code is None or not began:
                     return stop(NO_CODE, UNCONFIRMED.format(email=account.email, why="no mailbox is set up to read it"))
@@ -234,7 +246,7 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
                 await act("browser_type", {"selector": _control("password"), "text": account.password})
                 if not await act("browser_click", {"selector": _button(page, "signInSubmitButton")}):
                     return SignIn(False, made, steps=steps, summary="the Sign In button took no click")
-                signed = True
+                signed, sent = True, stage
         elif stage == "create":
             if created:
                 if EXISTS.search(errors) and not signed:
@@ -255,6 +267,7 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
                 if not await act("browser_click", {"selector": _button(page, "createAccountSubmitButton")}):
                     return SignIn(False, made, steps=steps, summary="the Create Account button took no click")
                 created = sent_create = True
+                sent = stage
         elif stage == "verify":
             if len(tried) >= MOST_CODES or account.read_code is None:
                 why = "the code it mailed was refused" if tried else "no mailbox is set up to read the code it mailed"
@@ -285,7 +298,11 @@ SEARCH = {
     "outlook": lambda words: "https://outlook.live.com/mail/0/",
 }
 # The words a site's mail is searched by: its sender's domain, else what its message says.
-SENDERS = {"workday": "{from:myworkday.com verification code}"}
+SENDERS = {
+    "workday": "{from:myworkday.com verification code}",
+    "greenhouse": 'from:greenhouse-mail.io "security code"',
+    "oracle": "{from:oraclecloud.com from:cloud.oracle.com}",
+}
 # Any other site's mail: a recent message that names a code or a confirmation.
 ANY_SENDER = "{code verification verify passcode confirm activate}"
 # A confirmation link in a message: its address or its words say it verifies, confirms or activates.
@@ -317,8 +334,10 @@ def link_in(links: list[Any], host: str, tried: set[str]) -> str:
     found = [(str(pair[0]), str(pair[1])) for pair in links if isinstance(pair, list) and len(pair) == 2 and str(pair[0]).startswith("https://")]
     fresh = [(href, words) for href, words in found if href not in tried]
     if site in SHARED_SITES:
-        # Every company is a host of its own on Workday, and four forms may wait for mail at once: only this company's link.
-        fresh = [(href, words) for href, words in fresh if (urlsplit(href).hostname or "").lower() == host.lower()]
+        # Every company is a host of its own on Workday, and four forms may wait for mail at once: only this company's link,
+        # whichever of Workday's data centres (wd3, wd103) it names.
+        company = host.lower().split(".")[0]
+        fresh = [(href, words) for href, words in fresh if (urlsplit(href).hostname or "").lower().split(".")[0] == company]
     ours = [href for href, words in fresh if site and (urlsplit(href).hostname or "").endswith(site) and CONFIRMS.search(href + " " + words)]
     confirming = [href for href, words in fresh if CONFIRMS.search(href + " " + words)]
     return next(iter(ours or confirming), "")

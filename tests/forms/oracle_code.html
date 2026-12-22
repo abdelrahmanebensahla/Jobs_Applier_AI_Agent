@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- Oracle's last page after "Submit", which holds the application until the code it mailed is entered: six boxes and "Verify".
+     Drawn from a run's page of 2026-12-22, with every name and address taken out. -->
+<html lang="en"><head><meta charset="utf-8"><title>Apply</title></head><body>
+<div id="form"><label for="fullName-2">Full Name*</label><input id="fullName-2" type="text" value="Ada"><button id="send" class="apply-flow-pagination__submit-button" type="button">Submit</button></div>
+<div id="dialog" hidden><h1>You're almost done</h1>
+  <form class="pin-code-verification"><p role="alert">The verification code was sent to this email address: ada@example.com. When you get the code, type the code into the field to confirm your identity and complete your job application.</p>
+  <div id="pins"></div><button id="again" type="button">Request a new code</button><button id="verify" type="button">Verify</button></form></div>
+<script>
+  const pins = document.querySelector('#pins');
+  for (let i = 1; i <= 6; i++) {
+    const box = Object.assign(document.createElement('input'), { id: 'pin-code-' + i, type: 'text', inputMode: 'numeric' });
+    box.setAttribute('aria-label', `Enter verification code digit ${i} of six.`);
+    box.addEventListener('input', () => { box.value = box.value.replace(/[^0-9]/g, '').slice(0, 1); if (box.value && box.nextSibling) box.nextSibling.focus(); });
+    pins.append(box);
+  }
+  document.querySelector('#send').onclick = () => { document.querySelector('#form').hidden = true; document.querySelector('#dialog').hidden = false; };
+  document.querySelector('#verify').onclick = () => {
+    if (Array.from(pins.children).map(b => b.value).join('') !== '334502') { document.body.dataset.refused = '1'; return; }
+    document.body.dataset.sent = '1';
+    document.body.innerHTML = '<h1>Thank you for your job application.</h1>';
+  };
+</script></body></html>
