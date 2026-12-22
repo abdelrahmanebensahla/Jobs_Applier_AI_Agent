@@ -687,7 +687,7 @@ async def quick_fill(
                 how = source.get(item["key"], "model")
                 filled.by_rule += how == "rule"
                 filled.recalled += how == "memory"
-                if how == "model" and known is not None and (learned := known.keeps(item, done)):
+                if how == "model" and known is not None and not item.get("secret") and (learned := known.keeps(item, done)):
                     kept.append(learned)
                 continue
             if item.get("required"):
