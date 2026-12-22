@@ -100,6 +100,16 @@ def errors(lines: list[str]) -> str:
     return '<div data-automation-id="errorMessage" class="error" role="alert"><b>Error:</b><ul>' + "".join(f"<li>{html.escape(line)}</li>" for line in lines) + "</ul></div>"
 
 
+def covered(name: str, label: str, words: str) -> str:
+    """A button as Workday draws it (read on four companies' sites on 2026-12-22): an empty layer over it takes the click and
+    sends the form, and the button itself is hidden from a keyboard and a screen reader."""
+    return (
+        f'<div style="position:relative;display:inline-block"><div data-automation-id="click_filter" role="button" tabindex="0" aria-label="{label}" '
+        'style="position:absolute;inset:0;z-index:1" onclick="this.nextElementSibling.click()"></div>'
+        f'<button data-automation-id="{name}" type="submit" tabindex="-2" aria-hidden="true">{words}</button></div>'
+    )
+
+
 def honeypot() -> str:
     return '<input data-automation-id="beecatcher" type="text" name="website" tabindex="-1" autocomplete="off" aria-label="Enter website. This input is for robots only, do not enter if you\'re human.">'
 
@@ -241,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
 <form method="post" data-automation-id="signInFormo"><input type="hidden" name="view" value="signin">
 <label>Email Address*<input data-automation-id="email" type="text" name="email" value="{html.escape(email)}"></label>
 <label>Password*<input data-automation-id="password" type="password" name="password"></label>{honeypot()}
-<button data-automation-id="signInSubmitButton" type="submit">Sign In</button></form>
+{covered("signInSubmitButton", "Submit", "Sign In")}</form>
 <form method="post"><input type="hidden" name="view" value="create"><input type="hidden" name="email" value="{html.escape(email)}">
 <span>Don't have an account yet?</span><button data-automation-id="createAccountLink" type="submit">Create Account</button></form>
 <button data-automation-id="forgotPasswordLink" type="button">Forgot your password?</button></div>"""
@@ -256,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
 <div data-automation-id="formField-verifyPassword"><label>Verify New Password*<input data-automation-id="verifyPassword" type="password" name="verifyPassword"></label></div>
 <p class="muted">To maintain the integrity of our hiring process, each candidate is permitted to maintain only one authentic profile.</p>
 <div data-automation-id="formField-"><label><input data-automation-id="createAccountCheckbox" type="checkbox" name="agree" value="on"> I agree. I understand I am creating a candidate account, and my information will be stored by Example. By selecting the checkbox, you are agreeing to the Terms and Conditions and acknowledging our Applicant Privacy Policy.</label></div>
-{honeypot()}<button data-automation-id="createAccountSubmitButton" type="submit">Create Account</button></form>
+{honeypot()}{covered("createAccountSubmitButton", "Create Account", "Create Account")}</form>
 <form method="post"><input type="hidden" name="view" value="email"><span>Already have an account?</span><button data-automation-id="signInLink" type="submit">Sign In</button></form></div>"""
 
     def verify_form(self, email: str, problems: list[str]) -> str:

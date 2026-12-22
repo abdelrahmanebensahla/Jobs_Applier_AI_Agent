@@ -120,6 +120,10 @@ def test_the_confirmation_link_is_the_sites_own_first_then_any_that_confirms() -
     assert link_in(links, "acme.fa.oraclecloud.com", set()) == "https://acme.fa.oraclecloud.com/hcmUI/verify?t=7"
     assert link_in(links, "acme.fa.oraclecloud.com", {"https://acme.fa.oraclecloud.com/hcmUI/verify?t=7"}) == "https://other.example.org/verify?t=9"
     assert link_in([["https://example.com/news", "News"]], "example.com", set()) == ""
+    # Every company is a host of its own on Workday: another company's link is not this one's.
+    other = [["https://other.wd1.myworkdayjobs.com/x/activate/1", "Verify"]]
+    assert link_in(other, "acme.wd5.myworkdayjobs.com", set()) == ""
+    assert link_in([*other, ["https://acme.wd5.myworkdayjobs.com/x/activate/2", "Verify"]], "acme.wd5.myworkdayjobs.com", set()).endswith("/2")
 
 
 def test_every_form_has_a_cap_and_the_sites_behind_a_sign_in_have_their_readings_cut() -> None:
