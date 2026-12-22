@@ -24,7 +24,7 @@ from textual.widgets import DataTable, Footer, Input, Static
 from aihawk import errors
 from aihawk.apply import MAILBOXES, Outcome, Review, Verdict, mail_provider, site_of, why_not_sent
 from aihawk.config import DEFAULT_THEME, MAX_BROWSERS, MAX_REVIEW_MINUTES, THEMES, ConfigError, key_page, key_variable, provider_name
-from aihawk.database import DatabaseError
+from aihawk.database import DatabaseError, Job
 from aihawk.library import LibraryError, Stopped
 from aihawk.llm import account_problem, error_name, explain, not_answering, refused
 from aihawk.master import import_master, master_text
@@ -47,6 +47,7 @@ from aihawk.screens import (
     TextPrompt,
     UsageView,
     clipped,
+    doubts_about,
     preview_text,
     score_colour,
     tailored_line,
@@ -313,6 +314,7 @@ class AIHawk(App[None]):
     #sent, #choices { height: auto; max-height: 24; }
     #settings { height: auto; max-height: 60vh; }
     #question { text-style: bold; margin-bottom: 1; }
+    #doubts { height: auto; margin: 1 0 0 0; color: $warning; }
     #summary { height: auto; max-height: 24; margin: 1 0; }
     #fields { height: auto; max-height: 30; margin: 1 0; }
     #reader { width: 90%; max-width: 110; height: 90%; padding: 1 2; background: $surface; border: round $primary; }
@@ -1717,7 +1719,7 @@ class AIHawk(App[None]):
         if not ready:
             return
         await self.ask_work_rights()
-        if not await self.push_screen_wait(SendBatch(ready, auto=self.session.config.auto_approve)):
+        if not await self.push_screen_wait(SendBatch(ready, auto=self.session.config.auto_approve, doubts=self.doubts(ready))):
             self.say("Nothing was sent.")
             return
         results = await self.send(ready)
@@ -1732,6 +1734,15 @@ class AIHawk(App[None]):
             self.say(self.summary(list(ended.values())))
         # The applications used some of what lay ahead: fill it again, as a cursor move would.
         self.keep_ahead()
+
+    def doubts(self, items: list[Stored]) -> dict[str, list[str]]:
+        """By job, why it may not be worth sending (see doubts_about). A role counts as sent before by its company and title."""
+        def role(job: Job) -> tuple[str, str]:
+            return " ".join(job.company.lower().split()), " ".join(job.title.lower().split())
+
+        store = self.session.store
+        sent = {role(entry.job) for entry in store.sent() if entry.status in SUBMITTED}
+        return {item.job.id: doubts_about(item, store.fit(item.job.id), role(item.job) in sent) for item in items}
 
     async def ask_work_rights(self) -> None:
         """Whether the person needs visa sponsorship, asked once before the first applications and kept with the answers: the
