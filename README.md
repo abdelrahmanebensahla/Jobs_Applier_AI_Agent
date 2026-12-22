@@ -77,6 +77,7 @@ The first start downloads about 250 MB and takes a minute or two; after that it 
 | Command | What it does |
 |---|---|
 | `aihawk [RESUME]` | Opens the app: search, score, pick and apply. Each filled form waits for your yes before it is sent (`review_minutes`). |
+| `aihawk --profile FILE` | Keeps FILE as your master profile: every skill, tool, role, project and achievement you have (Markdown, text, YAML, JSON, .docx or PDF). Tailored resumes draw from it beside your CV. `m` in the app does the same. |
 | `aihawk --usage` | Prints the tokens and the cost of every model call so far, by stage and by site. |
 | `aihawk --record URL` | Opens the browser on a form you fill yourself, with no AI, and saves each page's fields for writing a driver. Nothing is sent. |
 | `aihawk --failures` | Lists the forms that were not sent in the last 30 days, by site and cause. |

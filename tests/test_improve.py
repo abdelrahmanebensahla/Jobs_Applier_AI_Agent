@@ -167,8 +167,9 @@ def test_a_dropdown_tries_the_other_ways_when_its_own_does_not_take_and_keeps_th
     finally:
         quickfill.RECIPES.reset(token)
     assert done == ("Canada", 0)
-    assert tried == ["type_pick", "search_enter"]
-    assert book.went == [("type_pick", False), ("search_enter", True)]
+    # Never Enter in a box that was not read as searching on it: it sends the form.
+    assert tried == ["type_pick", "menu"]
+    assert book.went == [("type_pick", False), ("menu", True)]
 
 
 def test_the_way_learned_on_a_markup_goes_first(monkeypatch: pytest.MonkeyPatch) -> None:

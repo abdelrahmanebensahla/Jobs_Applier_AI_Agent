@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Backend Engineer at Acme</title>
+<style>.custom-file{position:relative;width:240px;height:38px}.custom-file-input{position:relative;z-index:2;width:240px;height:38px;opacity:0;margin:0}
+.custom-file-label{position:absolute;top:0;left:0;z-index:1;width:240px;height:38px}</style></head><body>
+<!-- As Manatal's careers-page.com draws its form (public page read on 2026-12-21): labels tied to no field, number ids, the CV
+     input see-through over a label that shows the file's name once attached, errors as the class is-invalid and a line below. -->
+<form id="application" novalidate>
+  <div class="form-group"><label for="">Full name: <span>*</span></label><input type="text" class="form-control" name="101" id="field101"></div>
+  <div class="form-group"><label for="">Email: <span>*</span></label><input type="text" class="form-control" name="102" id="field102"></div>
+  <div class="form-group"><label for="">Resume: <span>*</span></label>
+    <div class="custom-file"><input type="file" class="custom-file-input" name="103" id="field103"><label class="custom-file-label">Choose file</label></div></div>
+  <div class="form-group"><label for="">Notes: </label><textarea class="form-control" name="104" id="field104"></textarea></div>
+  <button type="submit" class="btn btn-apply">Apply</button>
+</form>
+<script>
+  const file = document.querySelector('#field103');
+  file.addEventListener('change', () => { file.nextElementSibling.textContent = file.files[0].name; });
+  document.querySelector('#application').addEventListener('submit', event => {
+    event.preventDefault();
+    const missing = [101, 102, 103].map(id => document.querySelector('#field' + id)).filter(el => !el.value);
+    document.querySelectorAll('.error').forEach(el => el.remove());
+    for (const el of document.querySelectorAll('input')) el.classList.toggle('is-invalid', missing.includes(el));
+    for (const el of missing) el.closest('.form-group').insertAdjacentHTML('beforeend', '<small class="error">This field is required</small>');
+    if (!missing.length) { document.body.dataset.sent = '1'; document.body.innerHTML = '<h2>Thank you for applying</h2>'; document.body.dataset.sent = '1'; }
+  });
+</script></body></html>

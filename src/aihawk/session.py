@@ -24,6 +24,7 @@ from aihawk.known import MEMORY, names
 from aihawk.library import Library
 from aihawk.liveness import posting_is_closed
 from aihawk.llm import ACCOUNT_CAUSES, SPEND, Gateway, Mark, cause, make_client, no_credit, not_answering, refused, sees_pictures, staged
+from aihawk.master import master_text
 from aihawk.outreach import draft as draft_outreach
 from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
 from aihawk.preflight import Person, route
@@ -334,7 +335,8 @@ class Session:
 
     async def _tailor(self, item: Stored, log: Log) -> Variant:
         """A resume tailored for this job from the person's CV, typeset to PDF and kept with the job. The forms model writes it,
-        the decision model scores it; a draft that states anything the CV does not is refused (tailor.py)."""
+        the decision model scores it; a draft that states anything neither the CV nor the master profile states is refused
+        (tailor.py)."""
         description = item.job.description
         if not description.strip():
             description = (await asyncio.to_thread(self.library.descriptions, [item.job.url]))[0]
@@ -348,7 +350,8 @@ class Session:
         if fit is None:
             (judged,) = await fits(self.client, self.config.decision_model, cv, [job], asked, log)
             fit = judged if isinstance(judged, Fit) else None
-        made = await tailor(self.client, self.config.model, self.config.decision_model, cv, base, job, fit, asked, log)
+        # The person's master profile, when they gave one: more of their own facts, which the tailoring may bring in.
+        made = await tailor(self.client, self.config.model, self.config.decision_model, cv, base, job, fit, asked, log, library=master_text(self.config))
         name = safe_name(base.get("name") or "") or "resume"
         # On one page, always: what is kept is the resume as the page shows it, with any line that had to go for it left out.
         page = await asyncio.to_thread(

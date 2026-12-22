@@ -41,7 +41,7 @@ from aihawk.form_tools import page_rules as form_page_rules
 from aihawk.improve import NO_TRACE, TRACE_CALLS, cause_of, trace_of
 from aihawk.known import MEMORY, Known, answers_from
 from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
-from aihawk.quickfill import QUICK_VENDORS, STRICT, SURE_VENDORS, Filled, quick_fill, submit_control
+from aihawk.quickfill import LOOSE_LABEL, QUICK_VENDORS, STRICT, SURE_VENDORS, Filled, quick_fill, see_through, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
 from aihawk.replay import (
@@ -1000,14 +1000,14 @@ _SHOWN = "(() => {{ const el = document.querySelector({selector}); return !!(el 
 
 
 # The fields a browser's own validation holds back, with the label a person reads and the message it gives, and the fields a
-# page's own script marks invalid (aria-invalid, as Greenhouse's React form does) with the error it shows beside them. A form
+# page's own script marks invalid (aria-invalid, as Greenhouse's React form does, or Bootstrap's is-invalid, as Manatal's) with the error it shows beside them. A form
 # that failed to send for this stays where it was, and its text alone cannot tell it from a send in progress.
-INVALID_FIELDS = r"""(() => {
+INVALID_FIELDS = "(() => {" + LOOSE_LABEL + r"""
   const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const nameOf = el => {
     const by = el.getAttribute('aria-labelledby');
     return (by && by.split(/\s+/).map(id => (document.getElementById(id) || {}).innerText || '').join(' '))
-      || (el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') || el.placeholder || el.name || el.id;
+      || (el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute('aria-label') || looseLabel(el) || el.placeholder || el.name || el.id;
   };
   // React Select's see-through required input has no name of its own: it takes the name of the combobox beside it.
   const near = el => {
@@ -1019,7 +1019,7 @@ INVALID_FIELDS = r"""(() => {
   };
   const said = el => el.validationMessage || (document.getElementById(el.getAttribute('aria-errormessage') || '') || {}).innerText || 'marked invalid';
   const seen = new Set();
-  const marked = Array.from(document.querySelectorAll('[aria-invalid=true]')).filter(shown);
+  const marked = Array.from(document.querySelectorAll('[aria-invalid=true], input.is-invalid, select.is-invalid, textarea.is-invalid')).filter(shown);
   return Array.from(document.querySelectorAll(':invalid')).concat(marked)
     .filter(el => !['FORM', 'FIELDSET'].includes(el.tagName))
     .map(el => [String(nameOf(el) || near(el)).replace(/[\u2731*]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60), el])
@@ -1063,6 +1063,12 @@ async def submit_and_verify(
             # Playwright clicks only once the element is visible, steady and the one under the pointer; "not actionable"
             # says it never was, so nothing was clicked. Any other error may come after the click, and the send may be gone.
             never_clicked = NOT_CLICKED in tool_text(click)
+            if never_clicked and (other := await submit_control(session)) and other != selector:
+                # The selector named a button that cannot be clicked, and the page shows one that says it sends the form.
+                second = await session.call_tool("browser_click", {"selector": other})
+                never_clicked = bool(second.isError) and NOT_CLICKED in tool_text(second)
+                summary = f"{summary}\nThe form's own send control {other} was clicked instead: {tool_text(second)}"
+                selector = other
     except Exception as error:  # noqa: BLE001
         summary = f"{summary}\nThe click answered: {error}"
     clicked_on = before
@@ -1140,6 +1146,11 @@ class _Patient:
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None, _retry: bool = True) -> Any:
         result = await self.session.call_tool(name, arguments)
+        if name == "browser_upload_files" and result.isError and "hidden file input" in tool_text(result):
+            # A file input drawn see-through over its box is refused as hidden: a click on the box opens its chooser.
+            wanted = dict(arguments or {})
+            if not wanted.get("frame") and (box := await see_through(self.session, str(wanted.get("selector") or ""))):
+                return await self.call_tool(name, {**wanted, "selector": box}, _retry)
         state = _typing(result)
         if state is None and result.isError and name != "browser_status":
             # Only browser_type says it is refused for a typing; any other refusal may be one, and the status says.
@@ -1512,7 +1523,7 @@ async def _run_on_page(
         # host's shadow root, and the browser server answers that it did not reach the element. The driver's names the button.
         report = replace(report, submit_selector=own)
     if report.status != "ready" or not report.submit_selector:
-        return _not_ready(report)
+        return await _went_anyway(session, driver, report, shot, traced) or _not_ready(report)
     if gate:
         report, stopped = await _approved(session, report, lambda change, now: refill(brief + CHANGE_ASKED.format(change=change), now), gate, shot, traced)
         if stopped:
@@ -1680,6 +1691,21 @@ async def _control(session: Browser, expression: str) -> str:
         found = json.loads(tool_text(result) or '""')
         return found if isinstance(found, str) else ""
     return ""
+
+
+async def _went_anyway(session: Browser, driver: Driver | None, report: Report, shot: Path, traced: _Traced) -> Outcome | None:
+    """A form that ended with no send control because it had gone already (a key pressed in it sent it), told by the address of
+    the vendor's own confirmation page; None otherwise. Listed as not sent, it would be sent to the employer twice."""
+    if driver is None:
+        return None
+    address = await _address_now(session)
+    if not address or not (evidence := driver.confirmed(address, "", True)):
+        return None
+    traced.note(f"== the form had gone before it was finished: {evidence}")
+    url, screenshot = await _where(session, shot)
+    proof = Proof(datetime.now(UTC).isoformat(timespec="seconds"), url, "submitted", f"{evidence} (read by code)", "", screenshot)
+    summary = f"Sent before it was finished, so it may lack something, the resume included: check it.\n{report.summary}\nConfirmed: {evidence}"
+    return Outcome("submitted", summary, proof=proof, made_account=report.made_account, steps=report.steps)
 
 
 def _not_ready(report: Report) -> Outcome:
