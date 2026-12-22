@@ -215,6 +215,40 @@ def test_an_ashby_form_hands_what_it_cannot_see_to_the_agent_with_the_rest_done(
     assert model.agent_turns() == 2 and outcome.steps == 3
 
 
+def test_on_a_site_with_no_script_the_agent_fills_a_page_in_one_call_and_does_the_rest(cv_file: Path, tmp_path: Path) -> None:
+    model = Model(
+        [tool_call("fill_page", "c1")],
+        [tool_call("browser_click", "c2", selector=".yesno .yes")],
+        [tool_call("finish_form", "c3", status="ready", summary="done", submit_selector="button[type=submit]", blocked_by="", made_account=False)],
+    )
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        address = "https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/1"
+        outcome = await run_on_page(browser, [], model, "m", Job("o", "Acme", "Engineer", "NYC", address, address, ""), CV, ANSWERS, cv_file, tmp_path / "proofs" / "shot.png")  # type: ignore[arg-type]
+        state = await page.evaluate("""() => ({name: document.querySelector('#_systemfield_name').value,
+            resume: document.querySelector('#_systemfield_resume').files.length,
+            office: document.querySelector('.yesno').dataset.answer || '', sent: document.body.dataset.sent || ''})""")
+        return outcome, state
+
+    outcome, state = asyncio.run(on_form("ashby", work))
+    assert state == {"name": "Ada Rossi", "resume": 1, "office": "Yes", "sent": "1"} and outcome.status == "submitted"
+    asked = [request for request in model.requests if request.get("tools")]
+    assert "fill_page" in {tool["function"]["name"] for tool in asked[0]["tools"]} and "call fill_page first" in asked[0]["messages"][0]["content"]
+    told = next(message["content"] for message in asked[1]["messages"] if message["role"] == "tool")
+    assert "- Name: Ada Rossi" in told and "still to do" in told
+
+
+def test_a_page_filled_for_one_entry_of_several_says_which_to_the_model(cv_file: Path, tmp_path: Path) -> None:
+    model = Model()
+
+    async def work(browser: Chromium, page: Any) -> Any:
+        await page.set_content("<label>Employer*<input id=e required></label>")
+        return await quick_fill(browser, model, "m", "brief\n\nThis page is for one entry of several, and only this one: second job", cv_file)  # type: ignore[arg-type]
+
+    asyncio.run(on_form("ashby", work))
+    assert "only this one: second job" in form_calls(model)[0]["messages"][1]["content"]
+
+
 def test_a_page_with_no_form_is_the_agents_from_the_start(cv_file: Path) -> None:
     async def work(browser: Chromium, page: Any) -> Any:
         await page.set_content("<html><body><h1>This job is no longer available</h1></body></html>")

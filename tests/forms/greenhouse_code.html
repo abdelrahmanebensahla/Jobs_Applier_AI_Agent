@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- Greenhouse's page after the send, when it asks for the code it mailed: eight one-character boxes, and the form's own button
+     off until they are full. Written from its script (job-boards.greenhouse.io, 2026-12-22); nothing here is a person's. -->
+<html lang="en"><head><meta charset="utf-8"><title>Job Application for Engineer at Acme</title></head><body>
+<form id="application-form">
+  <label for="first_name">First Name*</label><input id="first_name" type="text" value="Ada">
+  <div id="asked" hidden>
+    <fieldset class="email-verification"><legend></legend></fieldset>
+  </div>
+  <button id="send" type="submit">Submit application</button>
+</form>
+<script>
+  const code = document.body.dataset.code || '80737846', boxes = [];
+  const send = document.querySelector('#send'), asked = document.querySelector('#asked');
+  const values = () => boxes.map(b => b.value).join('');
+  document.querySelector('#application-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (!boxes.length) {
+      asked.hidden = false;
+      asked.querySelector('legend').innerText = "A verification code was sent to ada@example.com. To submit your application, enter the 8-character code to confirm you're a human. Security code";
+      for (let i = 0; i < 8; i++) {
+        const box = Object.assign(document.createElement('input'), { id: 'security-input-' + i, type: 'text', maxLength: 1 });
+        box.addEventListener('input', () => { send.disabled = values().length !== 8; if (box.value && boxes[i + 1]) boxes[i + 1].select(); });
+        asked.append(box); boxes.push(box);
+      }
+      send.disabled = true;
+    } else if (values() === code) {
+      document.body.dataset.sent = '1';
+      document.body.innerHTML = '<h1>Thank you for applying.</h1><p>Your application has been received.</p>';
+    } else {
+      document.body.dataset.refused = (document.body.dataset.refused || '') + values() + ' ';
+      asked.append(' Incorrect security code');
+    }
+  });
+</script></body></html>

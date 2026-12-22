@@ -42,7 +42,7 @@ from aihawk.form_tools import page_rules as form_page_rules
 from aihawk.improve import NO_TRACE, TRACE_CALLS, cause_of, trace_of
 from aihawk.known import MEMORY, Known, answers_from
 from aihawk.llm import SPEND, Gateway, chat, not_answering, structured
-from aihawk.quickfill import LOOSE_LABEL, QUICK_VENDORS, STRICT, SURE_VENDORS, Filled, quick_fill, see_through, submit_control
+from aihawk.quickfill import CSS_PATH, LOOSE_LABEL, QUICK_VENDORS, STRICT, SURE_VENDORS, Filled, quick_fill, see_through, submit_control
 from aihawk.readiness import WHY_NOT_SENT as BLOCKER_WHY
 from aihawk.readiness import browser_blockers, cause_named
 from aihawk.replay import (
@@ -782,6 +782,52 @@ EMAIL_CODE_TOOL = {
 MAIL_READS = 3
 
 
+# Fills the page that is open, in one pass (quickfill.quick_fill), as a tool of the agent's; None where there is no CV to
+# attach, as in most tests. Given which entry the page is for, when a form asks for several (jobs, schools).
+PAGE_FILL: ContextVar[Callable[[str], Awaitable[Filled | None]] | None] = ContextVar("aihawk_page_fill", default=None)
+FILL_PAGE_NAME = "fill_page"
+FILL_PAGE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": FILL_PAGE_NAME,
+        "description": "Fill every field of the page or dialog that is open, in one call: AIHawk reads the fields, answers them all from the "
+        "CV and the answers, types, selects, picks from dropdowns, ticks and uploads the CV. It leaves a field that holds something already, "
+        "and clicks no button that leads on or sends. Answers with what it filled and which required fields are still to do.",
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "about": {"type": "string", "description": "Only where a form asks for several entries of a kind (jobs, schools, languages): which one this page is for, as \"second job: Engineer at Acme\"."},
+            },
+        },
+    },
+}
+# Added to the rules when the tool is there. A model told to send all of a page's calls in one reply sent one a reply in 95 of
+# 100 turns, and read the page again after each: 110 to 185 turns a form (five long forms of 2026-12-22).
+FILL_PAGE_RULE = """\
+- On every page, step or dialog that shows fields, call fill_page first. Then do by hand only what its answer says is still to do, and
+  click on to the next page. Never type field by field what fill_page can fill, and do not read a field again that it says it filled."""
+
+
+async def _fill_page(session: Browser, filler: Callable[[str], Awaitable[Filled | None]], about: str) -> str:
+    """What fill_page answers the model."""
+    try:
+        filled = await filler(about)
+    except Exception as error:  # noqa: BLE001  The pass is a shortcut: when it fails, the agent fills the page itself.
+        runlog.problem("the one-pass fill, asked for by the agent", error)
+        return f"The page could not be filled in one pass ({type(error).__name__}): fill it with the other tools."
+    if filled is None:
+        return "This page shows no field to fill."
+    done = "\n".join(f"- {label}: {value}" for label, value in filled.done) or "- nothing"
+    left = "\n".join(f"- {label}" for label in filled.left) or "- nothing AIHawk could see"
+    said = f"Filled:\n{done}\nRequired and still to do:\n{left}"
+    if filled.blocked:
+        said += f"\nThe texts do not answer this, and it may end the form: {filled.blocked}"
+    if invalid := await _invalid_fields(session):
+        said += f"\nThe page's own validation says: {invalid}"
+    return said
+
+
 async def _read_mail(mail: tuple[CodeReader, str, str], want: str, tried: set[str]) -> tuple[str, str]:
     """What read_email_code answers the model, and the reason the form ends ("" when it goes on)."""
     if len(tried) >= MAIL_READS:
@@ -810,6 +856,19 @@ async def _fingerprint(session: Browser) -> str | None:
     return None if getattr(result, "isError", True) else hashlib.sha256(tool_text(result).encode()).hexdigest()
 
 
+# What a cached token counts for against max_form_tokens: about what the services bill for one, a tenth or less. Every turn
+# sends the whole form again, nearly all of it cached, so counted whole a long form that was going well was ended at 4 million
+# tokens after 185 turns, one page from its end, having cost 16 cents (2026-12-22).
+CACHED_COUNTS = 0.1
+
+
+def counted(usage: Any) -> int:
+    """The tokens of one turn that count against max_form_tokens: the new ones whole, the cached ones at CACHED_COUNTS."""
+    prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
+    cached = min(prompt, int(getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0) or 0))
+    return round(prompt - cached * (1 - CACHED_COUNTS))
+
+
 async def fill_form(
     session: Browser, tools: list[dict[str, Any]], client: Gateway, model: str, brief: str, guidance: str = "", page_rules: str = "", pictures: bool = True,
     typed_limit: int = 0,
@@ -817,7 +876,9 @@ async def fill_form(
     """The model works on the open page until it calls finish_form; returns how it ended. There is no limit on steps:
     a form takes the steps it needs, and the watch ends a run that goes nowhere. With `pictures` False the model reads the page
     as text alone: it is not given the tools that take a picture, and a picture any other tool answers with is not sent."""
-    messages: list[Any] = [{"role": "system", "content": instructions(guidance, page_rules, pictures, typed_limit)}, {"role": "user", "content": brief}]
+    filler = PAGE_FILL.get()
+    system = instructions(guidance, page_rules, pictures, typed_limit)
+    messages: list[Any] = [{"role": "system", "content": f"{system}\n\n{FILL_PAGE_RULE}" if filler else system}, {"role": "user", "content": brief}]
     if not pictures:
         tools = [tool for tool in tools if tool["function"]["name"] not in PICTURE_TOOLS]
     watch = _Watch()
@@ -826,6 +887,8 @@ async def fill_form(
     mail = MAIL.get()
     if mail is not None:
         tools = [*tools, EMAIL_CODE_TOOL]
+    if filler is not None:
+        tools = [*tools, FILL_PAGE_TOOL]
     tried: set[str] = set()
     sent = 0
     # The page as the last turn that acted on it left it (FINGERPRINT); None until a turn acts.
@@ -841,7 +904,7 @@ async def fill_form(
         asked = time.monotonic()
         response = await patiently(lambda: chat(client, model=model, messages=messages, tools=[*tools, finish_tool()]))
         SPEND.note(model, getattr(response, "usage", None))
-        sent += int(getattr(getattr(response, "usage", None), "prompt_tokens", 0) or 0)
+        sent += counted(getattr(response, "usage", None))
         message = response.choices[0].message
         clock.model(time.monotonic() - asked, getattr(response, "usage", None), len(message.tool_calls or []))
         messages.append(message.model_dump(exclude_none=True))
@@ -892,6 +955,12 @@ async def fill_form(
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": answer})
                 watch.saw(name, arguments, answer)
                 acted = fresh = True
+                continue
+            if name == FILL_PAGE_NAME and filler is not None:
+                answer = await _fill_page(session, filler, str(arguments.get("about") or ""))
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": answer})
+                watch.saw(name, arguments, answer)
+                acted = True
                 continue
             if name == "browser_navigate" and mail is not None and _is_mailbox(str(arguments.get("url", ""))):
                 # The code reads the mailbox itself, in a browser of its own, with no turn spent: the form's page stays.
@@ -1055,6 +1124,68 @@ async def _invalid_fields(session: Browser) -> str:
     return "; ".join(field for field in fields if isinstance(field, str)) if isinstance(fields, list) else ""
 
 
+# The boxes of a code the site mailed after the send, one for the whole code or one for each character, and what sends it.
+# Read on real pages: Greenhouse's eight `security-input-N` beside its own "Submit application" (its script, 2026-12-22), and
+# Oracle's six `pin-code-N` with "Verify" (a form of the same day). Null on a page that does not say a code was sent.
+CODE_ASKED = "(() => {" + CSS_PATH + r"""
+  const text = document.body ? document.body.innerText : '';
+  if (!/\bcode\b[^.]{0,80}\b(sent|e?mailed)\b|\b(sent|e?mailed)\b[^.]{0,80}\bcode\b/i.test(text)) return null;
+  const shown = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const words = el => [el.id, el.name, el.getAttribute('aria-label'), el.autocomplete, el.placeholder, ...Array.from(el.labels || []).map(l => l.innerText)].join(' ');
+  const boxes = Array.from(document.querySelectorAll('input')).filter(el => ['text', 'tel', 'number', 'password'].includes(el.type) && shown(el)
+    && !el.disabled && !el.readOnly && /security-input|pin-?code|one[- ]?time|\botp\b|passcode|(verification|security|confirmation) ?code/i.test(words(el)));
+  if (!boxes.length) return null;
+  const within = boxes[0].closest('form') || document;
+  const sends = Array.from(within.querySelectorAll('button, input[type=submit], [role=button]')).filter(el => shown(el)
+    && /^(verify|confirm|continue|submit|submit application|send|send application)$/i.test(String(el.innerText || el.value || '').replace(/\s+/g, ' ').trim()));
+  return { boxes: boxes.map(cssPath), send: sends.length ? cssPath(sends[sends.length - 1]) : '' };
+})()"""
+CODE_NOT_ENTERED = "The site holds the application until the code it mailed is entered, so nothing was sent"
+
+
+async def _code_asked(session: Browser) -> dict[str, Any] | None:
+    """The boxes for a mailed code the page shows and what sends them (CODE_ASKED); None when it asks for none."""
+    with suppress(Exception):
+        asked = json.loads(tool_text(await session.call_tool("browser_evaluate", {"expression": CODE_ASKED})))
+        if isinstance(asked, dict) and asked.get("boxes"):
+            return asked
+    return None
+
+
+async def _enter_code(session: Browser, asked: dict[str, Any], tried: set[str]) -> tuple[str, str]:
+    """The code the site mailed, read by code, typed into its boxes and sent. ("", "") once it is, else why not and the reason
+    the application ends with. A code already refused is never typed again."""
+    mail = MAIL.get()
+    if mail is None:
+        return f"{CODE_NOT_ENTERED}: no mailbox is set up to read it.", NO_CODE_REASON
+    reader, vendor, host = mail
+    boxes = [str(box) for box in asked["boxes"]]
+    while len(tried) < MAIL_READS:
+        try:
+            code = await reader(vendor, tried, host=host)
+        except MailboxSignedOut:
+            return MAIL_NOT_SIGNED_IN, MAILBOX_SIGNED_OUT
+        except Exception as error:  # noqa: BLE001  A mailbox that cannot be read leaves the application to the person.
+            runlog.problem("reading the mailbox", error)
+            return f"{CODE_NOT_ENTERED}: the mailbox could not be read ({type(error).__name__}).", NO_CODE_REASON
+        runlog.event("mail", want="code", answer=code, reason="" if code else NO_CODE_REASON)
+        if not code:
+            return f"{CODE_NOT_ENTERED}: none came to the mailbox.", NO_CODE_REASON
+        tried.add(code)
+        if len(boxes) > 1 and len(boxes) != len(code):
+            continue  # another site's code
+        for box, part in zip(boxes, code if len(boxes) > 1 else [code], strict=True):
+            await session.call_tool("browser_type", {"selector": box, "text": part})
+        # Some pages send the code by themselves at its last character, and some only then let their button be clicked.
+        if after := await _code_asked(session):
+            if send := str(after.get("send") or ""):
+                await session.call_tool("browser_click", {"selector": send})
+            else:
+                await session.call_tool("browser_press_key", {"key": "Enter"})
+        return "", ""
+    return f"{CODE_NOT_ENTERED}: the site refused the codes in the mailbox.", NO_CODE_REASON
+
+
 async def submit_and_verify(
     session: Browser, client: Gateway, model: str, selector: str, summary: str, guidance: str, shot: Path, driver: Driver | None = None,
 ) -> Outcome:
@@ -1083,9 +1214,19 @@ async def submit_and_verify(
         summary = f"{summary}\nThe click answered: {error}"
     clicked_on = before
     text, verdict, address = "", {}, ""
-    for _ in range(SEND_READS):
+    codes: set[str] = set()
+    reads = 0
+    while reads < SEND_READS:
         page = await _settled(session, before)
         address = str((page or {}).get("url", ""))
+        if asked := await _code_asked(session):
+            why, reason = await _enter_code(session, asked, codes)
+            if why:
+                url, screenshot = await _where(session, shot)
+                return Outcome("blocked", f"{summary}\n{why}", Proof(at, url, "unknown", why, "", screenshot), reason=reason)
+            before = page
+            continue
+        reads += 1
         try:
             text, verdict = await _read_result(session, client, model, guidance, address, driver, selector)
         except Exception as error:  # noqa: BLE001  It was clicked: a failure to read the result is not a failure to send.
@@ -1361,6 +1502,7 @@ async def run_on_page(
     token = CLOCK.set(clock)
     vendor = vendor_of(site_of(job.apply_url))
     # A code or a link the site mails is read by code, in the mailbox's own browser, when there is a mailbox to read.
+    filling = None
     mailing = MAIL.set((sign_in.read_code, vendor, site_of(job.apply_url)) if sign_in is not None and sign_in.read_code is not None else None)
     try:
         gate = (reviewer, review_minutes, job) if reviewer and review_minutes else None
@@ -1382,6 +1524,17 @@ async def run_on_page(
                     return Outcome("blocked", way_in.summary, reason=way_in.reason, steps=way_in.steps)
         if way_in.reached:
             brief += SIGNED_IN
+        driver, page_session, page_brief = driver_for(vendor), session, brief
+
+        async def fill_open_page(about: str) -> Filled | None:
+            asked = f"{page_brief}\n\nThis page is for one entry of several, and only this one: {about}" if about else page_brief
+            filled = await quick_fill(page_session, client, model, asked, cv_file, typed_limit, known, driver.extra if driver else "", driver.pick if driver else "")
+            if filled is not None:
+                clock.typed_chars += filled.typed
+                traced.note(f"== the agent had the page filled in one pass: {len(filled.done)} fields ({filled.by_rule} by rule, {filled.recalled} from earlier answers, {filled.seconds:.1f}s), {len(filled.left)} left")
+            return filled
+
+        filling = PAGE_FILL.set(fill_open_page if cv_file.is_file() else None)
         outcome = await _run_on_page(
             session, tools, client, model, brief, shot, traced, trial, guidance, page_rules, pictures, typed_limit, gate, quick, known, learning,
         )
@@ -1391,6 +1544,8 @@ async def run_on_page(
     finally:
         CLOCK.reset(token)
         MAIL.reset(mailing)
+        if filling is not None:
+            PAGE_FILL.reset(filling)
         traced.note(clock.summary())
 
 

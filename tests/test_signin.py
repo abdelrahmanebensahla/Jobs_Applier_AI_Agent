@@ -28,8 +28,12 @@ class FakeWorkday:
 
     def __init__(
         self, accounts: dict[str, str] | None = None, code: str = "424242", stage: str = "start", verify: bool = True, box: bool = True,
-        after_create: str = "", blank: int = 0,
+        after_create: str = "", blank: int = 0, covered: bool = False, link: str = "",
     ) -> None:
+        # `covered`: the account buttons lie under a click_filter, and take no click themselves; `link`: a new account is
+        # refused, as with a wrong password, until this mailed link is opened.
+        self.covered = ["signInSubmitButton", "createAccountSubmitButton"] if covered else []
+        self.link = link
         # `box`: whether the Create Account form has a terms box; `after_create`: where a made account goes when it is not to
         # a code (the form itself, or the sign-in page); `blank`: how many reads a page is blank for, after each click.
         self.box, self.after_create, self.blank, self.blank_left = box, after_create, blank, 0
@@ -46,12 +50,20 @@ class FakeWorkday:
             if self.blank_left:
                 self.blank_left -= 1
                 return _result(json.dumps({"stage": "unknown", "errors": "", "checked": False, "box": False, "url": "https://acme.wd1.myworkdayjobs.com/loading"}))
-            return _result(json.dumps({"stage": self.stage, "errors": self.errors, "checked": self.checked, "box": self.box, "url": f"https://acme.wd1.myworkdayjobs.com/{self.stage}"}))
+            return _result(json.dumps({"stage": self.stage, "errors": self.errors, "checked": self.checked, "box": self.box, "covered": self.covered, "url": f"https://acme.wd1.myworkdayjobs.com/{self.stage}"}))
         if name == "browser_type":
             self.fields[arguments["selector"].split('"')[1]] = arguments["text"]
             return _result("typed")
+        if name == "browser_navigate":
+            if arguments["url"] == self.link:
+                self.verified.add(EMAIL)
+            self.go("start")
+            return _result("opened")
         if name == "browser_click":
-            control = arguments["selector"].split('"')[1]
+            covers = arguments["selector"].startswith('[data-automation-id="click_filter"]:has(+ ')
+            control = arguments["selector"].split('"')[3 if covers else 1]
+            if (control in self.covered) != covers:
+                return _result("click_filter intercepts pointer events", error=True)
             if control == "createAccountCheckbox" and not self.box:
                 return _result("No element matches the selector", error=True)
             self.click(control)
@@ -87,6 +99,8 @@ class FakeWorkday:
                 self.go("email", "The account does not exist. Create an account to continue.")
             elif self.accounts[email] != self.fields.get("password"):
                 self.go("email", "Invalid email address or password.")
+            elif self.link and email not in self.verified:
+                self.go("email", "You may have entered the wrong email address or password or your account might be locked.")
             else:
                 self.signed_in(email)
         elif control == "createAccountSubmitButton":
@@ -97,7 +111,9 @@ class FakeWorkday:
             else:
                 self.accounts[email] = self.fields["password"]
                 self.email = email
-                if self.after_create:
+                if self.link:
+                    self.go("email")
+                elif self.after_create:
                     self.verified.add(email)
                     self.go(self.after_create)
                 else:
@@ -159,6 +175,72 @@ def test_a_new_account_sent_to_the_sign_in_page_is_signed_in_to_and_kept() -> No
     done = run(page, Account(EMAIL, PASSWORD, known=False))
     assert done.reached and done.made_account
     assert sum(1 for name, arguments in page.calls if name == "browser_click" and "signInSubmitButton" in arguments["selector"]) == 1
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_the_layer_workday_lays_over_its_account_buttons_is_what_is_clicked(known: bool) -> None:
+    # Read on real sites on 2026-12-22: a click on the button under the layer never lands, and no account was ever made.
+    page = FakeWorkday({EMAIL: PASSWORD} if known else {}, verify=False, covered=True)
+    done = run(page, Account(EMAIL, PASSWORD, known=known))
+    assert done.reached and done.made_account != known
+
+
+def test_a_button_that_takes_no_click_leaves_the_form_to_the_model_rather_than_blaming_workday() -> None:
+    page = FakeWorkday(verify=False)
+    page.covered = ["createAccountSubmitButton"]
+    real = page.call_tool
+
+    async def uncovered(name: str, arguments: dict[str, Any]) -> SimpleNamespace:
+        result = await real(name, arguments)
+        return _result(result.content[0].text.replace('"covered": ["createAccountSubmitButton"]', '"covered": []')) if name == "browser_evaluate" else result
+
+    page.call_tool = uncovered  # type: ignore[method-assign]
+    done = run(page, Account(EMAIL, PASSWORD, known=False))
+    assert not done.reached and done.reason == "" and "took no click" in done.summary
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_a_button_pressed_before_the_page_listens_is_pressed_once_more(known: bool) -> None:
+    page = FakeWorkday({EMAIL: PASSWORD} if known else {}, verify=False, covered=True)
+    real, deaf = page.click, [1]
+
+    def click(control: str) -> None:
+        if control.endswith("SubmitButton") and deaf:
+            deaf.pop()
+            return
+        real(control)
+
+    page.click = click  # type: ignore[method-assign]
+    done = run(page, Account(EMAIL, PASSWORD, known=known))
+    assert done.reached and done.made_account != known
+
+
+def test_a_new_account_refused_until_its_address_is_confirmed_is_confirmed_with_the_mailed_link() -> None:
+    link = "https://acme.wd1.myworkdayjobs.com/x/activate/abc"
+    page = FakeWorkday(covered=True, link=link)
+    asked: list[tuple[bool, str]] = []
+
+    async def read(vendor: str, tried: set[str], link: bool = False, host: str = "") -> str:
+        asked.append((link, host))
+        return page.link
+
+    done = run(page, Account(EMAIL, PASSWORD, known=False, read_code=read))
+    assert done.reached and done.made_account and asked == [(True, "acme.wd1.myworkdayjobs.com")]
+
+
+def test_a_new_account_with_no_link_in_the_mail_is_kept_and_left_for_the_person() -> None:
+    async def read(vendor: str, tried: set[str], link: bool = False, host: str = "") -> str:
+        return ""
+
+    done = run(FakeWorkday(covered=True, link="https://x/activate"), Account(EMAIL, PASSWORD, known=False, read_code=read))
+    assert done.reason == NO_CODE and done.made_account and "address is confirmed" in done.summary
+
+
+def test_a_known_account_on_a_site_that_opens_on_create_account_is_signed_in_to() -> None:
+    page = FakeWorkday({EMAIL: PASSWORD}, stage="create")
+    done = run(page, Account(EMAIL, PASSWORD, known=True))
+    assert done.reached and not done.made_account
+    assert not any("createAccountSubmitButton" in str(arguments) for name, arguments in page.calls if name == "browser_click")
 
 
 def test_a_known_account_is_signed_in_to_and_none_is_made() -> None:

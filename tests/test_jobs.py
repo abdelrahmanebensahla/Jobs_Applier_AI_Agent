@@ -575,6 +575,58 @@ def test_deltas_that_come_to_more_than_the_newest_build_are_not_downloaded(tmp_p
     assert bool(library.delta_files()) is not fresh and library.complete()
 
 
+def test_deltas_kept_here_that_outweigh_the_newest_build_give_way_to_it(tmp_path: Path) -> None:
+    # A computer used every day kept two weeks of deltas, 5.4 GB, beside chunks no search read any more (2026-12-22).
+    site = tmp_path / "site"
+    chunk(site / "b1" / "jobs_0.parquet", [("https://a/1", "From b1", "x" * 300)])
+    chunk(site / "b3" / "jobs_0.parquet", [("https://a/9", "In the build", "x" * 300)])
+    deltas = []
+    for number in (2, 3):
+        chunk(site / f"delta-b{number}.parquet", [("add", f"https://a/{number}", f"Delta {number}", "x" * 300)])
+        deltas.append({"build": f"b{number}", "after": f"b{number - 1}", "url": (site / f"delta-b{number}.parquet").as_posix(), "bytes": 1})
+
+    def manifest(build: str, base: str, size: int, chain: list[dict]) -> dict:
+        return {"build": build, "base_url": (site / base).as_posix(), "deltas": chain, "chunks": [{"name": "jobs_0.parquet", "rows": 1, "bytes": size}]}
+
+    library = Library(tmp_path / "here")
+    library.sync(manifest("b1", "b1", 10, []), "unused")
+    library.sync(manifest("b2", "b1", 10**6, deltas[:1]), "unused")
+    assert len(library.delta_files()) == 1 and titles_here(library)["https://a/2"] == "Delta 2"
+    # The delta to come is one byte, and the one on disk is more than the whole of the newest build.
+    library.sync(manifest("b3", "b3", 100, deltas), "unused")
+    assert library.delta_files() == [] and titles_here(library) == {"https://a/9": "In the build"}
+
+
+def test_a_chain_of_deltas_is_told_once_when_all_of_it_is_here(tmp_path: Path) -> None:
+    site = tmp_path / "site"
+    chunk(site / "b0" / "jobs_0.parquet", [("https://a/1", "First", "x" * 300)])
+    deltas = []
+    for number in (1, 2, 3):
+        chunk(site / f"delta-b{number}.parquet", [("add", f"https://a/d{number}", "New", "x" * 300)])
+        deltas.append({"build": f"b{number}", "after": f"b{number - 1}", "url": (site / f"delta-b{number}.parquet").as_posix()})
+    chunks = [{"name": "jobs_0.parquet", "rows": 1}]
+    library, told = Library(tmp_path / "here"), []
+    library.sync({"build": "b0", "base_url": (site / "b0").as_posix(), "deltas": [], "chunks": chunks}, "unused")
+    library.sync({"build": "b3", "base_url": (site / "b0").as_posix(), "deltas": deltas, "chunks": chunks}, "unused", arrived=lambda: told.append(len(library.delta_files())))
+    assert told == [3]
+
+
+def test_a_text_comes_from_the_newest_action_on_its_address_and_nothing_spills_beside_the_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    here = tmp_path / "here"
+    chunk(here / "chunks" / "jobs_0.parquet", [("https://a/1", "One", "chunk 1"), ("https://a/2", "Two", "chunk 2"), ("https://a/3", "Three", "chunk 3")])
+    chunk(here / "deltas" / "delta-b1.parquet", [("add", "https://a/1", "One", "old"), ("add", "https://a/4", "Four", "delta 4")])
+    chunk(here / "deltas" / "delta-b2.parquet", [("add", "https://a/1", "One", "new"), ("drop", "https://a/2", None, None)])
+    library = Library(here)
+    library.state = {"build": "b2", "at": "b2", "chunks": [{"name": "jobs_0.parquet"}], "have": ["jobs_0.parquet"]}
+    asked = ["https://a/3", "https://a/1", "https://a/2", "https://a/4", "https://a/5", "https://a/1"]
+    assert library.descriptions(asked) == ["chunk 3", "new", "", "delta 4", "", "new"] and library.descriptions([]) == []
+    connection = library.connect()
+    assert Path(connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]) == here / "tmp"
+    connection.close()
+    assert not (tmp_path / ".tmp").exists()
+
+
 def test_many_deltas_become_one_and_a_search_finds_the_same(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import aihawk.library as library_module
 

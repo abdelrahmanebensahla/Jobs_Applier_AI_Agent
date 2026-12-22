@@ -32,8 +32,15 @@ from urllib.parse import quote, urlsplit
 STAGE = r"""(() => {
   const one = (name) => document.querySelector(`[data-automation-id="${name}"]`);
   const shown = (el) => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
-  const errors = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [role="alert"]'))
-    .filter(shown).map((el) => el.innerText.trim()).filter(Boolean).join(' | ').slice(0, 400);
+  // Workday marks a field it refuses, and may write no message for it: the field is named then.
+  const messages = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [role="alert"]'))
+    .filter(shown).map((el) => el.innerText.trim()).filter(Boolean);
+  const refused = Array.from(document.querySelectorAll('[aria-invalid="true"]')).filter(shown)
+    .map((el) => el.getAttribute('data-automation-id') || el.name || '').filter(Boolean);
+  const errors = [...messages, ...(refused.length ? [`refused: ${refused.join(', ')}`] : [])].join(' | ').slice(0, 400);
+  // Workday lays an empty click_filter over its account buttons: the button under it takes no click, the cover does.
+  const covered = Array.from(document.querySelectorAll('[data-automation-id="click_filter"] + [data-automation-id]'))
+    .map((el) => el.getAttribute('data-automation-id'));
   const checked = !!(one('createAccountCheckbox') && one('createAccountCheckbox').checked);
   // Some sites' Create Account form has no terms box (eBay's, recorded on 2026-12-05).
   const box = !!one('createAccountCheckbox');
@@ -45,7 +52,7 @@ STAGE = r"""(() => {
   else if (shown(one('applyManually'))) stage = 'start';
   else if (shown(one('bottom-navigation-next-button')) || shown(one('pageFooterNextButton'))) stage = 'form';
   else if (shown(one('adventureButton'))) stage = 'posting';
-  return {stage, errors, checked, box, url: location.href};
+  return {stage, errors, checked, box, covered, url: location.href};
 })()"""
 WAY_IN = ("posting", "start", "options", "email", "create", "verify")
 
@@ -64,6 +71,11 @@ LOGIN = "login"
 NO_CODE = "no_code"
 MAILBOX_SIGNED_OUT = "mailbox_signed_out"
 MAILBOX_SIGNED_OUT_WORDS = "The mailbox is not signed in."
+UNCONFIRMED = (
+    "Workday made the account for {email}, then refused to sign in to it. A new account is refused until its address is confirmed "
+    "with a link Workday mails (\"Verify your candidate account\"), and {why}. Click that link, or sign in yourself, then send the "
+    "application again."
+)
 
 # Words in Workday's error that say there is no account for the email, or that one exists already.
 NO_ACCOUNT = re.compile(r"does not exist|no account|not registered|create an account", re.IGNORECASE)
@@ -137,6 +149,13 @@ def _control(name: str) -> str:
     return f'[data-automation-id="{name}"]'
 
 
+def _button(page: dict[str, Any], name: str) -> str:
+    """What takes the click for the button `name`: the cover Workday lays over it, where the page has one, else the button."""
+    if name in (page.get("covered") or []):
+        return f'[data-automation-id="click_filter"]:has(+ {_control(name)})'
+    return _control(name)
+
+
 async def is_workday(session: Any, vendor: str) -> dict[str, Any] | None:
     """The page, when it is a Workday page of the way in or Workday's form: on a Workday host it is given time to draw. None
     on any other page."""
@@ -155,6 +174,11 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
     # Set when the create form was just sent: the next page says whether the account was made.
     sent_create = False
     tried: set[str] = set()
+    confirmed = False
+    # The form ("create" or "email") whose button was pressed last, and whether one was pressed a second time.
+    sent, pressed_again = "", False
+    # Where the way in began: come back to once the address is confirmed by a mailed link.
+    began = str(page.get("url") or "")
     steps = 0
 
     async def act(name: str, arguments: dict[str, Any]) -> bool:
@@ -169,10 +193,20 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
         stage, errors = page["stage"], page.get("errors", "")
         if sent_create:
             sent_create = False
-            # Made when Workday moves on with no error: to the code it mailed, to its sign-in page, or straight to the form.
-            made = made or (stage in ("verify", "form", "email", "options") and not errors)
+            # Made when Workday moves on: to the code it mailed, to its sign-in page (which may ask to confirm the address), or
+            # straight to the form. A refusal stays on the create form.
+            made = made or (stage in ("verify", "form", "email", "options") and not EXISTS.search(errors))
         if stage == "form":
             return SignIn(True, made, steps=steps)
+        if stage == sent and not errors and not pressed_again:
+            # Still the form just sent, and nothing said: the page was not listening yet, seen on real sites when a click comes
+            # as soon as the form is drawn. Nothing left for Workday, so the button is pressed once more. A refusal says why.
+            pressed_again = True
+            await act("browser_click", {"selector": _button(page, "createAccountSubmitButton" if stage == "create" else "signInSubmitButton")})
+            sent_create = stage == "create"
+            page = await _next(session, page)
+            continue
+        sent = ""
         if stage == "posting":
             await act("browser_click", {"selector": _control("adventureButton")})
         elif stage == "start":
@@ -182,6 +216,25 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
         elif stage == "email":
             if signed and NO_ACCOUNT.search(errors) and not created:
                 want_create = True
+            elif signed and made and not confirmed:
+                # A new account whose address is not confirmed yet may be refused with the words of a wrong password: seen on a
+                # real site, a minute after the account was made with that same password. The mailed link confirms it, once.
+                confirmed = True
+                if account.read_code is None or not began:
+                    return stop(NO_CODE, UNCONFIRMED.format(email=account.email, why="no mailbox is set up to read it"))
+                try:
+                    link = await account.read_code("workday", tried, link=True, host=urlsplit(began).hostname or "")
+                except MailboxSignedOut:
+                    return stop(MAILBOX_SIGNED_OUT, MAILBOX_SIGNED_OUT_WORDS)
+                if not link:
+                    return stop(NO_CODE, UNCONFIRMED.format(email=account.email, why="none came to the mailbox"))
+                tried.add(link)
+                await act("browser_navigate", {"url": link})
+                await _first(session, PAGE_WAIT_S)
+                await act("browser_navigate", {"url": began})
+                signed = False
+                page = await _first(session, PAGE_WAIT_S)
+                continue
             elif signed:
                 return stop(LOGIN, f"Workday refused the sign-in for {account.email}: {errors or 'no reason shown'}. The password was not "
                             "tried again, since a few wrong ones lock the account: sign in yourself, or reset the password to the "
@@ -191,8 +244,9 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
             else:
                 await act("browser_type", {"selector": _control("email"), "text": account.email})
                 await act("browser_type", {"selector": _control("password"), "text": account.password})
-                await act("browser_click", {"selector": _control("signInSubmitButton")})
-                signed = True
+                if not await act("browser_click", {"selector": _button(page, "signInSubmitButton")}):
+                    return SignIn(False, made, steps=steps, summary="the Sign In button took no click")
+                signed, sent = True, stage
         elif stage == "create":
             if created:
                 if EXISTS.search(errors) and not signed:
@@ -201,14 +255,19 @@ async def workday(session: Any, account: Account, page: dict[str, Any] | None = 
                     await act("browser_click", {"selector": _control("signInLink")})
                 else:
                     return stop(LOGIN, f"Workday did not make the account for {account.email}: {errors or 'no reason shown'}.")
+            elif not want_create:
+                # Some sites open on Create Account: one with an account already is signed in to.
+                await act("browser_click", {"selector": _control("signInLink")})
             else:
                 await act("browser_type", {"selector": _control("email"), "text": account.email})
                 await act("browser_type", {"selector": _control("password"), "text": account.password})
                 await act("browser_type", {"selector": _control("verifyPassword"), "text": account.password})
                 if page.get("box", True) and not page.get("checked"):
                     await act("browser_click", {"selector": _control("createAccountCheckbox")})
-                await act("browser_click", {"selector": _control("createAccountSubmitButton")})
+                if not await act("browser_click", {"selector": _button(page, "createAccountSubmitButton")}):
+                    return SignIn(False, made, steps=steps, summary="the Create Account button took no click")
                 created = sent_create = True
+                sent = stage
         elif stage == "verify":
             if len(tried) >= MOST_CODES or account.read_code is None:
                 why = "the code it mailed was refused" if tried else "no mailbox is set up to read the code it mailed"
@@ -239,7 +298,11 @@ SEARCH = {
     "outlook": lambda words: "https://outlook.live.com/mail/0/",
 }
 # The words a site's mail is searched by: its sender's domain, else what its message says.
-SENDERS = {"workday": "{from:myworkday.com verification code}"}
+SENDERS = {
+    "workday": "{from:myworkday.com verification code}",
+    "greenhouse": 'from:greenhouse-mail.io "security code"',
+    "oracle": "{from:oraclecloud.com from:cloud.oracle.com}",
+}
 # Any other site's mail: a recent message that names a code or a confirmation.
 ANY_SENDER = "{code verification verify passcode confirm activate}"
 # A confirmation link in a message: its address or its words say it verifies, confirms or activates.
@@ -255,6 +318,8 @@ LINKS = {
 }
 # A code: four to eight digits, written within some words after a word that names it.
 CODE = re.compile(r"(?:code|verif\w*|passcode|one[- ]time)[^0-9]{0,60}?\b(\d{4,8})\b", re.IGNORECASE | re.DOTALL)
+# Domains whose hosts are each another company's site.
+SHARED_SITES = frozenset({"myworkdayjobs.com", "myworkdaysite.com"})
 # How long a code is waited for, and how often the mailbox is read again meanwhile.
 MAIL_WAIT_S = 150.0
 MAIL_POLL_S = 15.0
@@ -268,6 +333,11 @@ def link_in(links: list[Any], host: str, tried: set[str]) -> str:
     site = ".".join((host or "").lower().split(".")[-2:])
     found = [(str(pair[0]), str(pair[1])) for pair in links if isinstance(pair, list) and len(pair) == 2 and str(pair[0]).startswith("https://")]
     fresh = [(href, words) for href, words in found if href not in tried]
+    if site in SHARED_SITES:
+        # Every company is a host of its own on Workday, and four forms may wait for mail at once: only this company's link,
+        # whichever of Workday's data centres (wd3, wd103) it names.
+        company = host.lower().split(".")[0]
+        fresh = [(href, words) for href, words in fresh if (urlsplit(href).hostname or "").lower().split(".")[0] == company]
     ours = [href for href, words in fresh if site and (urlsplit(href).hostname or "").endswith(site) and CONFIRMS.search(href + " " + words)]
     confirming = [href for href, words in fresh if CONFIRMS.search(href + " " + words)]
     return next(iter(ours or confirming), "")

@@ -46,9 +46,19 @@ class Stopped(LibraryError):
     """The download was stopped because AIHawk is closing."""
 
 
+# Where duckdb puts what does not fit in memory: beside the files it reads. Left alone it writes a .tmp in the folder AIHawk was
+# started from, which was in the person's OneDrive and took 7 GB there.
+SPILL = "tmp"
+
+
 def _literal(paths: list[Path]) -> str:
     """A list of files as SQL: a view holds no parameters."""
     return "[" + ", ".join("'" + path.as_posix().replace("'", "''") + "'" for path in paths) + "]"
+
+
+def _rows(files: list[Path]) -> str:
+    """The rows of these files as SQL, each with the `filename` it came from."""
+    return f"read_parquet({_literal(files)}, filename = true, union_by_name = true)"
 
 
 class Library:
@@ -126,40 +136,62 @@ class Library:
         needed = self.needed()
         return sum(int(chunk.get("bytes", 0)) for chunk in needed if chunk["name"] in have), sum(int(chunk.get("bytes", 0)) for chunk in needed)
 
+    def connect(self) -> duckdb.DuckDBPyConnection:
+        """A connection to read the files here with, which spills into this folder what does not fit in memory."""
+        connection = duckdb.connect(config={"temp_directory": (self.folder / SPILL).as_posix(), "preserve_insertion_order": False})
+        # Joins are written here with the small side, `newest`, on the right, the one held in memory. Left to choose, duckdb held
+        # the postings and their texts instead: 23 GB of disk for two weeks of deltas.
+        connection.execute("SET disabled_optimizers = 'build_side_probe_side'")
+        return connection
+
+    @staticmethod
+    def _newest(connection: duckdb.DuckDBPyConnection, deltas: list[Path]) -> None:
+        """`newest`, in this connection: the file that has each address's newest action, their names following their builds' times."""
+        connection.execute(f"CREATE OR REPLACE TEMP TABLE newest AS SELECT url, max(filename) AS filename FROM {_rows(deltas)} GROUP BY url")
+
     def view(self, connection: duckdb.DuckDBPyConnection) -> bool:
-        """`postings`, in this connection: every posting here at its newest, with `described` saying whether it has a text.
-        False when nothing has come yet."""
+        """`postings`, in this connection: every posting here at its newest, without its text but with `described` saying whether
+        it has one. False when nothing has come yet."""
         chunks, deltas = self.chunk_files(), self.delta_files()
         if not chunks and not deltas:
             return False
-        columns = ", ".join(COLUMNS)
+        # Only which file has each address's newest action is kept in memory, and the rows are read from the files as a search asks
+        # for them: sorting two weeks of deltas, their texts included, took 10 GB of disk.
+        columns = ", ".join(column for column in COLUMNS if column != "description")
         parts = []
         if deltas:
-            connection.execute(f"""
-                CREATE OR REPLACE TEMP TABLE changes AS
-                SELECT * EXCLUDE (filename, newest) FROM (
-                    SELECT *, row_number() OVER (PARTITION BY url ORDER BY filename DESC) AS newest
-                    FROM read_parquet({_literal(deltas)}, filename = true, union_by_name = true)
-                ) WHERE newest = 1
-            """)
+            self._newest(connection, deltas)
         if chunks:
             # A chunk of postings with no text says so by its name: the description column is not read to know it.
-            kept = " WHERE url NOT IN (SELECT url FROM changes)" if deltas else ""
+            kept = " WHERE url NOT IN (SELECT url FROM newest)" if deltas else ""
             parts.append(f"SELECT {columns}, NOT contains(filename, 'titles_') AS described FROM read_parquet({_literal(chunks)}, filename = true){kept}")
         if deltas:
-            parts.append(f"SELECT {columns}, description IS NOT NULL AS described FROM changes WHERE op = 'add'")
+            rows = f"(SELECT {columns}, op, filename, description IS NOT NULL AS described FROM {_rows(deltas)})"
+            parts.append(f"SELECT {columns}, described FROM {rows} AS rows SEMI JOIN newest USING (url, filename) WHERE op = 'add'")
         connection.execute("CREATE OR REPLACE TEMP VIEW postings AS " + " UNION ALL ".join(parts))
         return True
 
     def descriptions(self, urls: list[str]) -> list[str]:
         """The descriptions of these postings, in order; empty where there is none, or the posting is not here."""
+        if not urls:
+            return []
+        marks = ", ".join("?" for _ in urls)
+        found: dict[str, str | None] = {}
         with self.lock:
-            connection = duckdb.connect()
+            connection = self.connect()
             try:
-                if not urls or not self.view(connection):
-                    return [""] * len(urls)
-                marks = ", ".join("?" for _ in urls)
-                found = dict(connection.execute(f"SELECT url, description FROM postings WHERE url IN ({marks})", urls).fetchall())
+                if deltas := self.delta_files():
+                    # Where each address's newest action is first, then the texts from those files alone.
+                    newest = connection.execute(f"SELECT url, max(filename) FROM {_rows(deltas)} WHERE url IN ({marks}) GROUP BY url", urls).fetchall()
+                    for file in {file for _, file in newest}:
+                        here = [url for url, last in newest if last == file]
+                        rows = connection.execute(
+                            f"SELECT url, op, description FROM {_rows([Path(file)])} WHERE url IN ({', '.join('?' for _ in here)})", here,
+                        ).fetchall()
+                        found |= {url: text if op == "add" else None for url, op, text in rows}
+                if (chunks := self.chunk_files()) and (left := [url for url in dict.fromkeys(urls) if url not in found]):
+                    marks = ", ".join("?" for _ in left)
+                    found |= dict(connection.execute(f"SELECT url, description FROM {_rows(chunks)} WHERE url IN ({marks})", left).fetchall())
             finally:
                 connection.close()
         return [found.get(url) or "" for url in urls]
@@ -184,19 +216,28 @@ class Library:
         self, manifest: dict[str, Any], location: str, progress: Callable[[int, int], None], arrived: Callable[[], None],
         on_bytes: Callable[[int, int], None],
     ) -> None:
+        # What a run that was ended in the middle of a search left behind.
+        with self.lock:
+            shutil.rmtree(self.folder / SPILL, ignore_errors=True)
         base = manifest.get("base_url") or location.replace("\\", "/").rsplit("/", 1)[0]
         if not self.state or self._chain(manifest) is None or self._longer_than_fresh(manifest):
             with self.lock:
                 self._start(manifest, base)
-        for delta in self._chain(manifest) or []:
+        chain = self._chain(manifest) or []
+        for delta in chain:
+            if self.stopping.is_set():
+                raise Stopped("The download was stopped.")
             self._fetch(delta["url"], self.deltas / delta["url"].rsplit("/", 1)[-1], lock=self.lock)
             self.state["at"] = delta["build"]
             self._save()
-            arrived()
         self.state["at"] = manifest["build"]
         self._save()
         with self.lock:
             self._merge_deltas()
+        if chain:
+            # Told once, with all of them here: a search after each held the files for minutes, and the next delta waited for
+            # it. A day's 1 GB took 98 minutes to come that way (2026-12-22).
+            arrived()
         needed = self.needed()
         total = len(needed)
         progress(sum(1 for chunk in needed if chunk["name"] in self.state["have"]), total)
@@ -250,15 +291,19 @@ class Library:
         return chain
 
     def _longer_than_fresh(self, manifest: dict[str, Any]) -> bool:
-        """Whether the deltas from here come to more bytes than the newest build's chunks a search reads. After four days away
-        they did, 1.70 GB against 1.67 (2026-12-21), and the newest postings come last by the deltas and first by the chunks.
-        False when a size is missing."""
+        """Whether the deltas, those here and those to come, are more bytes than the newest build's chunks a search reads. After
+        four days away those to come were, 1.70 GB against 1.67 (2026-12-21), and the newest postings come last by the deltas and
+        first by the chunks. Those here count too: every search reads them all, and a computer used every day kept two weeks of
+        them, 5.4 GB, beside a build none of whose chunks a search still read (2026-12-22). False when a size is missing."""
         chain, fresh = self._chain(manifest) or [], self._recent(manifest["chunks"])
-        if not chain or not fresh or not all(part.get("bytes") for part in [*chain, *fresh]):
+        if not fresh or not all(part.get("bytes") for part in [*chain, *fresh]):
+            return False
+        kept = sum(path.stat().st_size for path in self.delta_files())
+        if not chain and not kept:
             return False
         # What is still missing of the build here has to come as well.
         here, size = self.bytes_of_needed()
-        return sum(int(delta["bytes"]) for delta in chain) + size - here > sum(int(chunk["bytes"]) for chunk in fresh)
+        return kept + sum(int(delta["bytes"]) for delta in chain) + size - here > sum(int(chunk["bytes"]) for chunk in fresh)
 
     def _merge_deltas(self) -> None:
         """Past DELTAS_APART, the deltas become one, each address at its newest action, under the newest one's name: what a
@@ -267,15 +312,14 @@ class Library:
         if len(deltas) <= DELTAS_APART:
             return
         merged = deltas[-1].with_suffix(".merging")
-        connection = duckdb.connect()
+        connection = self.connect()
         try:
+            # Which file has each address's newest action, then the rows of those: the texts go from file to file, never sorted.
+            self._newest(connection, deltas)
+            target = merged.as_posix().replace("'", "''")
             connection.execute(f"""
-                COPY (
-                    SELECT * EXCLUDE (filename, newest) FROM (
-                        SELECT *, row_number() OVER (PARTITION BY url ORDER BY filename DESC) AS newest
-                        FROM read_parquet({_literal(deltas)}, filename = true, union_by_name = true)
-                    ) WHERE newest = 1
-                ) TO '{merged.as_posix()}' (FORMAT parquet, COMPRESSION zstd)
+                COPY (SELECT rows.* EXCLUDE (filename) FROM {_rows(deltas)} AS rows SEMI JOIN newest USING (url, filename))
+                TO '{target}' (FORMAT parquet, COMPRESSION zstd)
             """)
         finally:
             connection.close()

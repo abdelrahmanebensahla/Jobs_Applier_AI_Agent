@@ -68,6 +68,8 @@ class Rows(DataTable):
 
 # Below this width there is no room for the location beside the company and the role.
 WIDE_ENOUGH = 100
+# Under this score of 5, the batch question says so of a job.
+LOW_SCORE = 2.0
 
 
 class PasteInput(Input):
@@ -221,20 +223,41 @@ class Choice(ModalScreen[str | None]):
         self.dismiss(None)
 
 
+def doubts_about(item: Stored, fit: Fit | None, sent_before: bool) -> list[str]:
+    """Why an application may not be worth sending, in the words of its line: a hard requirement the scoring found unmet, a low
+    score, or the same role at the same company already sent. On 2026-12-22, of 296 sent applications 249 had such a requirement,
+    seen only by opening each job, and 129 scored under 2."""
+    doubts = []
+    if fit is not None and fit.blockers:
+        doubts.append(f"you may not meet: {', '.join(fit.blockers[:2])}")
+    if item.score is not None and item.score < LOW_SCORE:
+        doubts.append(f"scores {item.score:.1f} of 5")
+    if sent_before:
+        doubts.append("this title at this company was already sent")
+    return doubts
+
+
 class SendBatch(ModalScreen[bool]):
     """The one question before anything is sent: these jobs, now. Enter sends them all, Escape cancels."""
 
     BINDINGS: ClassVar = [Binding("enter", "answer(True)", "Send"), Binding("escape", "answer(False)", "Cancel")]
 
-    def __init__(self, items: list[Stored], auto: bool = False) -> None:
+    def __init__(self, items: list[Stored], auto: bool = False, doubts: dict[str, list[str]] | None = None) -> None:
         super().__init__()
         self.items = items
+        # By job, why it may not be worth sending (see doubts_about): said here, the last place to leave one out.
+        self.doubts = doubts or {}
         # Whether auto-approve is on: then this is the last question, and it says so.
         self.auto = auto
 
     def compose(self) -> ComposeResult:
         count = len(self.items)
-        lines = [f"{index}. {item.job.company}: {item.job.title}" for index, item in enumerate(self.items, 1)]
+        lines = []
+        for index, item in enumerate(self.items, 1):
+            lines.append(f"{index}. {item.job.company}: {item.job.title}")
+            if doubts := self.doubts.get(item.job.id):
+                lines.append(f"   ! {'; '.join(doubts)}")
+        doubted = sum(bool(self.doubts.get(item.job.id)) for item in self.items)
         with Vertical(id="dialog"):
             yield Static(f"Send {count} application{'' if count == 1 else 's'} now?", id="question", markup=False)
             yield Static(
@@ -246,6 +269,8 @@ class SendBatch(ModalScreen[bool]):
                 ),
                 classes="hint", markup=False,
             )
+            if doubted:
+                yield Static(f"{doubted} of {count} may not be worth sending: the lines marked ! say why. Esc goes back to unselect them.", id="doubts", markup=False)
             with VerticalScroll(id="summary"):
                 yield Static("\n".join(lines), markup=False)
             yield Footer()

@@ -9,6 +9,7 @@ import threading
 import webbrowser
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -44,7 +45,7 @@ from aihawk.llm import cause, error_name, explain, refused
 from aihawk.profile import import_answers_file, install_resume, read_resume
 from aihawk.screens import Choice, Confirm, JobDetails, ReviewForm, Said, SendBatch, SentDetails, SentList, Settings, SignIn, StopSending, TextPrompt, UsageView
 from aihawk.session import Session
-from aihawk.store import Proof, Store, Stored
+from aihawk.store import Fit, Proof, Store, Stored
 from aihawk.tui import AIHawk
 from fakes import ScriptedBrowser, publish
 
@@ -310,6 +311,40 @@ def test_space_space_a_then_enter_sends_each_selected_job_once_and_asks_no_quest
     assert calls[0]["job"].apply_url == "https://jobs.lever.co/beta/2/apply"
     assert "Upload the CV" in calls[0]["guidance"]
     assert Path(calls[0]["cv_file"]).is_file()
+
+
+def test_the_batch_question_says_which_jobs_may_not_be_worth_sending(home: Path, resume: Path) -> None:
+    """The hard requirements the scoring found unmet were seen only by opening each job: 249 of 296 sent ones had some (2026-12-22)."""
+
+    async def run() -> None:
+        app = scripted_app(home, resume)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await settle(pilot, app)
+            store = app.session.store
+            chosen = [item for item in store.all() if item.score is not None][:2]
+            for item in chosen:
+                store.set_fit(item.job.id, "m", Fit(0.9))
+                store.set_score(item.job.id, 4.5)
+            await pilot.press("space", "space", "a")
+            await wait_for_screen(pilot, SendBatch)
+            assert not app.screen.query("#doubts") and " ! " not in str(app.screen.query_one("#summary Static", Static).render())
+            await pilot.press("escape")
+            first, second = chosen
+            store.set_fit(first.job.id, "m", Fit(0.1, blockers=("8+ years of experience", "on-site in Berlin", "a third")))
+            store.set_score(first.job.id, 1.4)
+            again = replace(second.job, id="again", url="https://jobs.lever.co/again/1")
+            store.add(again)
+            store.set_status("again", "submitted", "sent")
+            await pilot.pause()
+            await pilot.press("a")
+            await wait_for_screen(pilot, SendBatch)
+            assert "2 of 2 may not be worth sending" in str(app.screen.query_one("#doubts", Static).render())
+            said = str(app.screen.query_one("#summary Static", Static).render())
+            assert "you may not meet: 8+ years of experience, on-site in Berlin; scores 1.4 of 5" in said and "a third" not in said
+            assert "this title at this company was already sent" in said
+            await pilot.press("escape")
+
+    asyncio.run(run())
 
 
 async def send_applications(home: Path, resume: Path, keys: list[str], outcomes: list[Outcome]) -> None:
